@@ -1,0 +1,11 @@
+{
+  "name": "contradiction",
+  "version": "2.0.0",
+  "description": "Research-hardened adversarial verification, deep-research grounding, and lifecycle gating plugin for AI agents, IDEs, and Git workflows.",
+  "author": {
+    "name": "King-890"
+  },
+  "repository": "https://github.com/King-890/contradiction",
+  "license": "MIT",
+  "keywords": ["adversarial-verification", "deep-research", "mcp", "sarif", "lsp"]
+}

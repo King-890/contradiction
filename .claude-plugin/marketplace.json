@@ -1,0 +1,13 @@
+{
+  "name": "contradiction-marketplace",
+  "owner": {
+    "name": "King-890"
+  },
+  "plugins": [
+    {
+      "name": "contradiction",
+      "source": "./",
+      "description": "Adversarial verification, deep-research grounding, and lifecycle gating plugin."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "contradiction",
+  "displayName": "Contradiction",
+  "version": "2.0.0",
+  "description": "Research-hardened adversarial verification, deep-research grounding, multi-language AST/LSP diagnostics, and lifecycle gating for AI agents, IDEs, and Git workflows.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "King-890"
+  },
+  "repository": "https://github.com/King-890/contradiction",
+  "suggestedPrompts": [
+    "Contradict the current implementation plan and audit every referenced file, package, and API against primary sources",
+    "Audit all uncommitted changes for broken callers, hollow tests, structural erosion, and invariant violations",
+    "Run a full completion verification gate and differential mutation probe on the modified modules"
+  ]
+}

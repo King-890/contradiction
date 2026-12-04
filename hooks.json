@@ -1,0 +1,55 @@
+{
+  "contradiction-session": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node dist/hooks-dispatch.mjs SessionStart",
+        "timeout": 10
+      }
+    ]
+  },
+  "contradiction-pre-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node dist/hooks-dispatch.mjs PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "contradiction-post-audit": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node dist/hooks-dispatch.mjs PostToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node dist/hooks-dispatch.mjs PostInvocation",
+        "timeout": 10
+      }
+    ]
+  },
+  "contradiction-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node dist/hooks-dispatch.mjs Stop",
+        "timeout": 15
+      }
+    ]
+  }
+}
