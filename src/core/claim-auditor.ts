@@ -5,13 +5,12 @@ import type { ContradictionFinding } from "./types.js";
 
 function getManifestDeclaredPackages(workspaceRoot: string): Set<string> {
   const declared = new Set<string>();
-  const pkgPath = path.join(workspaceRoot, "package.json");
   const pkg = safeReadJson<{
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
     peerDependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
-  }>(pkgPath);
+  }>(path.join(workspaceRoot, "package.json"));
 
   for (const map of [pkg?.dependencies, pkg?.devDependencies, pkg?.peerDependencies, pkg?.optionalDependencies]) {
     if (!map) continue;
@@ -21,17 +20,15 @@ function getManifestDeclaredPackages(workspaceRoot: string): Set<string> {
   const reqPath = path.join(workspaceRoot, "requirements.txt");
   if (fs.existsSync(reqPath)) {
     for (const line of fs.readFileSync(reqPath, "utf8").split(/\r?\n/)) {
-      const clean = line.trim().replace(/#.*/, "");
-      const m = /^([A-Za-z0-9_.-]+)/.exec(clean);
-      if (m && m[1]) declared.add(m[1].toLowerCase());
+      const m = /^([A-Za-z0-9_.-]+)/.exec(line.trim().replace(/#.*/, ""));
+      if (m?.[1]) declared.add(m[1].toLowerCase());
     }
   }
 
   const pyPath = path.join(workspaceRoot, "pyproject.toml");
   if (fs.existsSync(pyPath)) {
     const raw = fs.readFileSync(pyPath, "utf8");
-    const matches = raw.matchAll(/["']([A-Za-z0-9_.-]+)(?:[><=!~].*)?["']/g);
-    for (const m of matches) {
+    for (const m of raw.matchAll(/["']([A-Za-z0-9_.-]+)(?:[><=!~].*)?["']/g)) {
       if (m[1]) declared.add(m[1].toLowerCase());
     }
   }
@@ -49,34 +46,24 @@ function fileHasExportedSymbol(absFilePath: string, symbolName: string): boolean
   try {
     const content = fs.readFileSync(absFilePath, "utf8");
     const escaped = symbolName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const patterns = [
+    return [
       new RegExp(`export\\s+(?:async\\s+)?(?:function|class|const|let|var|type|interface|enum)\\s+${escaped}\\b`),
       new RegExp(`export\\s*\\{[^}]*\\b${escaped}\\b[^}]*\\}`),
       new RegExp(`^def\\s+${escaped}\\s*\\(`, "m"),
       new RegExp(`^class\\s+${escaped}\\b`, "m"),
       new RegExp(`pub\\s+(?:fn|struct|enum|trait|type)\\s+${escaped}\\b`)
-    ];
-    return patterns.some((re) => re.test(content));
+    ].some((re) => re.test(content));
   } catch {
     return false;
   }
 }
 
-/**
- * Extracts concrete factual claims from markdown plans, specs, or PR descriptions
- * and verifies them against the real workspace filesystem, manifests, and symbols.
- */
-export function auditClaims(
-  workspaceRoot: string,
-  claimText: string
-): { findings: ContradictionFinding[]; verifiedClaims: string[] } {
-  const root = path.resolve(workspaceRoot);
-  const findings: ContradictionFinding[] = [];
-  const verifiedClaims: string[] = [];
-  const declaredPackages = getManifestDeclaredPackages(root);
-  const scripts = getPackageJsonScripts(root);
-
-  // 1. Backticked file paths (e.g. `src/foo/bar.ts` or `src/foo/bar.ts:42`)
+function auditFilePathClaims(
+  root: string,
+  claimText: string,
+  findings: ContradictionFinding[],
+  verifiedClaims: string[]
+): void {
   const fileTokenRe = /`([A-Za-z0-9_./-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|json|ya?ml|md|toml))(?::(\d+))?`/g;
   const checkedPaths = new Set<string>();
   for (const m of claimText.matchAll(fileTokenRe)) {
@@ -97,61 +84,71 @@ export function auditClaims(
         evidence: `File '${rel}' does not exist at '${abs}'.`,
         file: rel,
         line: 1,
-        suggestedFix: {
-          description: `Verify the exact path or create '${rel}' if it is a planned new file.`
-        }
+        suggestedFix: { description: `Verify the exact path or create '${rel}' if it is a planned new file.` }
       });
-    } else {
-      if (claimedLine !== undefined) {
-        const lineCount = fs.readFileSync(abs, "utf8").split(/\r?\n/).length;
-        if (claimedLine > lineCount || claimedLine < 1) {
-          findings.push({
-            id: "CLAIM_INVALID_LINE_REF",
-            fingerprint: makeFingerprint(["CLAIM_INVALID_LINE_REF", rel, claimedLine]),
-            verdict: "CONTRADICTED_BY_EVIDENCE",
-            tier: "TIER1_SOUND",
-            severity: "MEDIUM",
-            claim: `Line reference '${rel}:${claimedLine}' is within file bounds`,
-            evidence: `'${rel}' only has ${lineCount} line(s), cannot reference line ${claimedLine}.`,
-            file: rel,
-            line: lineCount
-          });
-          continue;
-        }
-      }
-      verifiedClaims.push(`file:${rel}`);
+      continue;
     }
-  }
 
-  // 2. Claimed `npm run <script>` commands
-  const scriptRe = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([a-zA-Z0-9:_-]+)\b/g;
-  const builtinCmds = new Set(["install", "i", "add", "remove", "test", "ci", "init", "exec", "dlx", "x", "run"]);
-  if (fs.existsSync(path.join(root, "package.json"))) {
-    for (const m of claimText.matchAll(scriptRe)) {
-      const scriptName = m[1];
-      if (!scriptName || builtinCmds.has(scriptName)) continue;
-      if (!scripts.has(scriptName)) {
+    if (claimedLine !== undefined) {
+      const lineCount = fs.readFileSync(abs, "utf8").split(/\r?\n/).length;
+      if (claimedLine > lineCount || claimedLine < 1) {
         findings.push({
-          id: "CLAIM_MISSING_NPM_SCRIPT",
-          fingerprint: makeFingerprint(["CLAIM_MISSING_NPM_SCRIPT", scriptName]),
+          id: "CLAIM_INVALID_LINE_REF",
+          fingerprint: makeFingerprint(["CLAIM_INVALID_LINE_REF", rel, claimedLine]),
           verdict: "CONTRADICTED_BY_EVIDENCE",
           tier: "TIER1_SOUND",
-          severity: "HIGH",
-          claim: `Package script '${scriptName}' exists in package.json`,
-          evidence: `package.json scripts (${Array.from(scripts).join(", ") || "none"}) do not define '${scriptName}'.`,
-          file: "package.json",
-          line: 1,
-          suggestedFix: {
-            description: `Use an existing script or add '${scriptName}' to package.json.`
-          }
+          severity: "MEDIUM",
+          claim: `Line reference '${rel}:${claimedLine}' is within file bounds`,
+          evidence: `'${rel}' only has ${lineCount} line(s), cannot reference line ${claimedLine}.`,
+          file: rel,
+          line: lineCount
         });
-      } else {
-        verifiedClaims.push(`script:${scriptName}`);
+        continue;
       }
     }
+    verifiedClaims.push(`file:${rel}`);
   }
+}
 
-  // 3. Backticked `symbol` alongside a verified existing file in the same sentence/line
+function auditScriptClaims(
+  root: string,
+  claimText: string,
+  findings: ContradictionFinding[],
+  verifiedClaims: string[]
+): void {
+  if (!fs.existsSync(path.join(root, "package.json"))) return;
+  const scripts = getPackageJsonScripts(root);
+  const scriptRe = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([a-zA-Z0-9:_-]+)\b/g;
+  const builtinCmds = new Set(["install", "i", "add", "remove", "test", "ci", "init", "exec", "dlx", "x", "run"]);
+
+  for (const m of claimText.matchAll(scriptRe)) {
+    const scriptName = m[1];
+    if (!scriptName || builtinCmds.has(scriptName)) continue;
+    if (!scripts.has(scriptName)) {
+      findings.push({
+        id: "CLAIM_MISSING_NPM_SCRIPT",
+        fingerprint: makeFingerprint(["CLAIM_MISSING_NPM_SCRIPT", scriptName]),
+        verdict: "CONTRADICTED_BY_EVIDENCE",
+        tier: "TIER1_SOUND",
+        severity: "HIGH",
+        claim: `Package script '${scriptName}' exists in package.json`,
+        evidence: `package.json scripts (${Array.from(scripts).join(", ") || "none"}) do not define '${scriptName}'.`,
+        file: "package.json",
+        line: 1,
+        suggestedFix: { description: `Use an existing script or add '${scriptName}' to package.json.` }
+      });
+    } else {
+      verifiedClaims.push(`script:${scriptName}`);
+    }
+  }
+}
+
+function auditSymbolAndPackageClaims(
+  root: string,
+  claimText: string,
+  findings: ContradictionFinding[],
+  verifiedClaims: string[]
+): void {
   for (const rawLine of claimText.split(/\r?\n/)) {
     const lineFiles = Array.from(
       rawLine.matchAll(/`([A-Za-z0-9_./-]+\.(?:[cm]?[jt]sx?|py|rs))(?::\d+)?`/g)
@@ -192,7 +189,7 @@ export function auditClaims(
     }
   }
 
-  // 4. Explicit claim that a dependency is installed (`uses package <pkg>` or `import ... from "<pkg>"`)
+  const declaredPackages = getManifestDeclaredPackages(root);
   const importClaimRe = /(?:from|import)\s+["']([@a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)?)["']/g;
   for (const m of claimText.matchAll(importClaimRe)) {
     const mod = m[1];
@@ -207,12 +204,27 @@ export function auditClaims(
         severity: "HIGH",
         claim: `Package '${pkgName}' is declared in project dependencies`,
         evidence: `'${pkgName}' is referenced in code/plan snippet but is missing from package.json / requirements.txt / pyproject.toml.`,
-        suggestedFix: {
-          description: `Verify '${pkgName}' on npm/PyPI with contradict_deep_research before installing it.`
-        }
+        suggestedFix: { description: `Verify '${pkgName}' on npm/PyPI with contradict_deep_research before installing it.` }
       });
     }
   }
+}
+
+/**
+ * Extracts concrete factual claims from markdown plans, specs, or PR descriptions
+ * and verifies them against the real workspace filesystem, manifests, and symbols.
+ */
+export function auditClaims(
+  workspaceRoot: string,
+  claimText: string
+): { findings: ContradictionFinding[]; verifiedClaims: string[] } {
+  const root = path.resolve(workspaceRoot);
+  const findings: ContradictionFinding[] = [];
+  const verifiedClaims: string[] = [];
+
+  auditFilePathClaims(root, claimText, findings, verifiedClaims);
+  auditScriptClaims(root, claimText, findings, verifiedClaims);
+  auditSymbolAndPackageClaims(root, claimText, findings, verifiedClaims);
 
   return { findings, verifiedClaims };
 }

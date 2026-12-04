@@ -19,7 +19,7 @@ import {
 } from "../core/rule-security.js";
 import { applyTelemetryFilters, recordRuleTriggers } from "../core/telemetry.js";
 import { inspectTestIntegrity } from "../core/test-integrity.js";
-import type { ContradictionFinding, SessionLedger } from "../core/types.js";
+import type { ContradictionConfig, ContradictionFinding, SessionLedger } from "../core/types.js";
 import { checkCommandPackagesFast } from "../research/registry-checker.js";
 
 export interface AntigravityHookInput {
@@ -99,6 +99,178 @@ function extractEditedFileAndSnippets(args: Record<string, unknown>): {
   return { filePath, textChunks };
 }
 
+function handleSessionStart(
+  workspaceRoot: string,
+  config: ContradictionConfig,
+  ledger: ExtendedLedger
+): Record<string, unknown> {
+  const profile = profileProject(workspaceRoot);
+  const secFindings = scanWorkspaceRuleSecurity(workspaceRoot);
+  saveLedger(ledger);
+
+  const summaryLines = [
+    `[Contradiction Active | mode=${config.mode}]`,
+    `Stacks: ${profile.stacks.join(", ") || "generic"} | Verify: ${profile.suggestedVerifyCmd || "none detected"}`
+  ];
+  if (secFindings.length > 0) {
+    summaryLines.push(
+      `SECURITY BLOCKER: ${secFindings.map((f) => `${f.id} (${f.evidence})`).join("; ")}`
+    );
+  }
+  return {
+    injectSteps: [{ systemMessage: { systemMessage: summaryLines.join(" ") } }]
+  };
+}
+
+function handlePreToolUse(
+  workspaceRoot: string,
+  config: ContradictionConfig,
+  input: AntigravityHookInput
+): Record<string, unknown> {
+  const toolName = input.toolCall?.name ?? "";
+  const args = input.toolCall?.args ?? {};
+
+  if (toolName === "run_command" || toolName === "bash") {
+    const cmd =
+      (typeof args.CommandLine === "string" && args.CommandLine) ||
+      (typeof args.command === "string" && args.command) ||
+      "";
+    const danger = isDangerousCommand(cmd);
+    if (danger) {
+      return {
+        decision: config.mode === "advisory" ? "ask" : "deny",
+        reason: `Contradiction Safety Gate: ${danger}`
+      };
+    }
+    const pkgFindings = checkCommandPackagesFast(workspaceRoot, cmd);
+    if (pkgFindings.length > 0) {
+      return {
+        decision: config.mode === "advisory" ? "ask" : "deny",
+        reason: `Contradiction Pre-Install Gate: ${pkgFindings.map((f) => `${f.id}: ${f.evidence}`).join(" | ")}`
+      };
+    }
+    return { decision: "allow" };
+  }
+
+  const { filePath, textChunks } = extractEditedFileAndSnippets(args);
+  if (filePath && textChunks.length > 0) {
+    const rel = toPosixRel(workspaceRoot, filePath);
+    const joined = textChunks.join("\n");
+    const findings: ContradictionFinding[] = isRuleOrSettingsFile(rel)
+      ? scanInstructionContent(joined, rel)
+      : [];
+
+    if (
+      /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/.test(joined) ||
+      /(?:ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,})/.test(joined)
+    ) {
+      findings.push({
+        id: "PRE_SECRET_LEAK",
+        fingerprint: makeFingerprint(["PRE_SECRET_LEAK", rel]),
+        verdict: "CONTRADICTED_BY_EVIDENCE",
+        tier: "TIER1_SOUND",
+        severity: "BLOCKER",
+        claim: `Write to '${rel}' contains no hardcoded private keys or API secrets`,
+        evidence: `Detected secret/private key literal in proposed content for '${rel}'.`
+      });
+    }
+
+    const blockers = findings.filter((f) => f.severity === "BLOCKER");
+    if (blockers.length > 0) {
+      return {
+        decision: config.mode === "advisory" ? "ask" : "deny",
+        reason: `Contradiction PreToolUse Gate: ${blockers.map((b) => b.evidence).join(" | ")}`
+      };
+    }
+  }
+  return { decision: "allow" };
+}
+
+function handlePostToolUse(
+  workspaceRoot: string,
+  input: AntigravityHookInput,
+  ledger: ExtendedLedger
+): Record<string, unknown> {
+  const toolName = input.toolCall?.name ?? "";
+  const args = input.toolCall?.args ?? {};
+
+  if (toolName === "run_command" || toolName === "bash") {
+    const cmd =
+      (typeof args.CommandLine === "string" && args.CommandLine) ||
+      (typeof args.command === "string" && args.command) ||
+      "";
+    if (isVerificationCommand(cmd)) {
+      markVerificationResult(ledger, cmd, !input.error);
+      saveLedger(ledger);
+    }
+    return {};
+  }
+
+  const { filePath } = extractEditedFileAndSnippets(args);
+  if (!filePath) return {};
+
+  const abs = path.resolve(workspaceRoot, filePath);
+  const rel = toPosixRel(workspaceRoot, abs);
+  markFileDirty(ledger, abs);
+
+  if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+    const content = fs.readFileSync(abs, "utf8");
+    const lines = content.split(/\r?\n/).map((text, idx) => ({ line: idx + 1, text }));
+    const rawFindings: ContradictionFinding[] = [
+      ...evaluateInvariantsOnFile(workspaceRoot, abs, loadInvariants(workspaceRoot)),
+      ...inspectFileFastPatterns(rel, lines, content),
+      ...inspectTestIntegrity({ relPath: rel, content })
+    ];
+    if (isRuleOrSettingsFile(rel)) {
+      rawFindings.push(...scanInstructionContent(content, rel));
+    }
+    const { active } = applyTelemetryFilters(rawFindings, workspaceRoot);
+    recordRuleTriggers(active, workspaceRoot);
+
+    const urgent = active.filter((f) => f.severity === "BLOCKER" || f.severity === "HIGH");
+    if (urgent.length > 0) {
+      ledger.pendingFindings = [...(ledger.pendingFindings ?? []), ...urgent].slice(-10);
+    }
+  }
+  saveLedger(ledger);
+  return {};
+}
+
+function handleStopGate(
+  workspaceRoot: string,
+  config: ContradictionConfig,
+  input: AntigravityHookInput,
+  ledger: ExtendedLedger
+): Record<string, unknown> {
+  if (config.mode === "advisory") return {};
+  if (input.continuationActive || ledger.stopRetryCount >= config.maxStopRetries) return {};
+  if (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return {};
+
+  const unverified = getUnverifiedFiles(ledger);
+  const pendingBlockers = (ledger.pendingFindings ?? []).filter((f) => f.severity === "BLOCKER");
+  const profile = profileProject(workspaceRoot);
+
+  if (pendingBlockers.length === 0 && (unverified.length === 0 || !profile.suggestedVerifyCmd)) {
+    return {};
+  }
+
+  ledger.stopRetryCount += 1;
+  saveLedger(ledger);
+  const parts: string[] = [];
+  if (pendingBlockers.length > 0) {
+    parts.push(`Resolve BLOCKER(s): ${pendingBlockers.map((b) => b.evidence).join("; ")}`);
+  }
+  if (unverified.length > 0 && profile.suggestedVerifyCmd) {
+    parts.push(
+      `Modified file(s) [${unverified.slice(0, 6).join(", ")}] have not been verified after the last edit. Run '${profile.suggestedVerifyCmd}' (and 'contradict audit' if needed) before concluding.`
+    );
+  }
+  return {
+    decision: "continue",
+    reason: `Contradiction Completion Gate: ${parts.join(" | ")}`
+  };
+}
+
 export function handleAntigravityHook(
   eventArg: string | undefined,
   input: AntigravityHookInput
@@ -111,142 +283,9 @@ export function handleAntigravityHook(
 
   captureSpecAnchor(ledger, input.lastUserInput);
 
-  if (event === "SessionStart") {
-    const profile = profileProject(workspaceRoot);
-    const secFindings = scanWorkspaceRuleSecurity(workspaceRoot);
-    saveLedger(ledger);
-
-    const summaryLines = [
-      `[Contradiction Active | mode=${config.mode}]`,
-      `Stacks: ${profile.stacks.join(", ") || "generic"} | Verify: ${profile.suggestedVerifyCmd || "none detected"}`
-    ];
-    if (secFindings.length > 0) {
-      summaryLines.push(
-        `SECURITY BLOCKER: ${secFindings.map((f) => `${f.id} (${f.evidence})`).join("; ")}`
-      );
-    }
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: summaryLines.join(" ")
-          }
-        }
-      ]
-    };
-  }
-
-  if (event === "PreToolUse") {
-    const toolName = input.toolCall?.name ?? "";
-    const args = input.toolCall?.args ?? {};
-
-    if (toolName === "run_command" || toolName === "bash") {
-      const cmd =
-        (typeof args.CommandLine === "string" && args.CommandLine) ||
-        (typeof args.command === "string" && args.command) ||
-        "";
-
-      const danger = isDangerousCommand(cmd);
-      if (danger) {
-        return {
-          decision: config.mode === "advisory" ? "ask" : "deny",
-          reason: `Contradiction Safety Gate: ${danger}`
-        };
-      }
-
-      const pkgFindings = checkCommandPackagesFast(workspaceRoot, cmd);
-      if (pkgFindings.length > 0) {
-        const msg = pkgFindings.map((f) => `${f.id}: ${f.evidence}`).join(" | ");
-        return {
-          decision: config.mode === "advisory" ? "ask" : "deny",
-          reason: `Contradiction Pre-Install Gate: ${msg}`
-        };
-      }
-      return { decision: "allow" };
-    }
-
-    const { filePath, textChunks } = extractEditedFileAndSnippets(args);
-    if (filePath && textChunks.length > 0) {
-      const rel = toPosixRel(workspaceRoot, filePath);
-      const joined = textChunks.join("\n");
-      const findings: ContradictionFinding[] = [];
-
-      if (isRuleOrSettingsFile(rel)) {
-        findings.push(...scanInstructionContent(joined, rel));
-      }
-      if (
-        /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/.test(joined) ||
-        /(?:ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,})/.test(joined)
-      ) {
-        findings.push({
-          id: "PRE_SECRET_LEAK",
-          fingerprint: makeFingerprint(["PRE_SECRET_LEAK", rel]),
-          verdict: "CONTRADICTED_BY_EVIDENCE",
-          tier: "TIER1_SOUND",
-          severity: "BLOCKER",
-          claim: `Write to '${rel}' contains no hardcoded private keys or API secrets`,
-          evidence: `Detected secret/private key literal in proposed content for '${rel}'.`
-        });
-      }
-
-      const blockers = findings.filter((f) => f.severity === "BLOCKER");
-      if (blockers.length > 0) {
-        return {
-          decision: config.mode === "advisory" ? "ask" : "deny",
-          reason: `Contradiction PreToolUse Gate: ${blockers.map((b) => b.evidence).join(" | ")}`
-        };
-      }
-    }
-
-    return { decision: "allow" };
-  }
-
-  if (event === "PostToolUse") {
-    const toolName = input.toolCall?.name ?? "";
-    const args = input.toolCall?.args ?? {};
-
-    if (toolName === "run_command" || toolName === "bash") {
-      const cmd =
-        (typeof args.CommandLine === "string" && args.CommandLine) ||
-        (typeof args.command === "string" && args.command) ||
-        "";
-      if (isVerificationCommand(cmd)) {
-        markVerificationResult(ledger, cmd, !input.error);
-        saveLedger(ledger);
-      }
-      return {};
-    }
-
-    const { filePath } = extractEditedFileAndSnippets(args);
-    if (filePath) {
-      const abs = path.resolve(workspaceRoot, filePath);
-      const rel = toPosixRel(workspaceRoot, abs);
-      markFileDirty(ledger, abs);
-
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        const content = fs.readFileSync(abs, "utf8");
-        const lines = content.split(/\r?\n/).map((text, idx) => ({ line: idx + 1, text }));
-        const rawFindings: ContradictionFinding[] = [
-          ...evaluateInvariantsOnFile(workspaceRoot, abs, loadInvariants(workspaceRoot)),
-          ...inspectFileFastPatterns(rel, lines, content),
-          ...inspectTestIntegrity({ relPath: rel, content })
-        ];
-        if (isRuleOrSettingsFile(rel)) {
-          rawFindings.push(...scanInstructionContent(content, rel));
-        }
-        const { active } = applyTelemetryFilters(rawFindings, workspaceRoot);
-        recordRuleTriggers(active, workspaceRoot);
-
-        const urgent = active.filter((f) => f.severity === "BLOCKER" || f.severity === "HIGH");
-        if (urgent.length > 0) {
-          ledger.pendingFindings = [...(ledger.pendingFindings ?? []), ...urgent].slice(-10);
-        }
-      }
-      saveLedger(ledger);
-    }
-    return {};
-  }
-
+  if (event === "SessionStart") return handleSessionStart(workspaceRoot, config, ledger);
+  if (event === "PreToolUse") return handlePreToolUse(workspaceRoot, config, input);
+  if (event === "PostToolUse") return handlePostToolUse(workspaceRoot, input, ledger);
   if (event === "PostInvocation") {
     const pending = ledger.pendingFindings ?? [];
     if (pending.length === 0) return {};
@@ -254,50 +293,10 @@ export function handleAntigravityHook(
     saveLedger(ledger);
     const lines = pending.map((f) => `- [${f.severity} | ${f.verdict}] ${f.id}: ${f.evidence}`);
     return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: `Contradiction Fast-Path Findings:\n${lines.join("\n")}`
-          }
-        }
-      ]
+      injectSteps: [{ systemMessage: { systemMessage: `Contradiction Fast-Path Findings:\n${lines.join("\n")}` } }]
     };
   }
-
-  if (event === "Stop") {
-    if (config.mode === "advisory") return {};
-    if (input.continuationActive || ledger.stopRetryCount >= config.maxStopRetries) {
-      return {};
-    }
-    if (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") {
-      return {};
-    }
-
-    const unverified = getUnverifiedFiles(ledger);
-    const pendingBlockers = (ledger.pendingFindings ?? []).filter((f) => f.severity === "BLOCKER");
-    const profile = profileProject(workspaceRoot);
-
-    if (pendingBlockers.length > 0 || (unverified.length > 0 && profile.suggestedVerifyCmd)) {
-      ledger.stopRetryCount += 1;
-      saveLedger(ledger);
-      const parts: string[] = [];
-      if (pendingBlockers.length > 0) {
-        parts.push(`Resolve BLOCKER(s): ${pendingBlockers.map((b) => b.evidence).join("; ")}`);
-      }
-      if (unverified.length > 0 && profile.suggestedVerifyCmd) {
-        parts.push(
-          `Modified file(s) [${unverified.slice(0, 6).join(", ")}] have not been verified after the last edit. Run '${profile.suggestedVerifyCmd}' (and 'contradict audit' if needed) before concluding.`
-        );
-      }
-      return {
-        decision: "continue",
-        reason: `Contradiction Completion Gate: ${parts.join(" | ")}`
-      };
-    }
-
-    return {};
-  }
-
+  if (event === "Stop") return handleStopGate(workspaceRoot, config, input, ledger);
   return {};
 }
 
@@ -310,11 +309,9 @@ function runCliEntrypoint(): void {
     raw = "";
   }
   const input: AntigravityHookInput = raw.trim() ? (JSON.parse(raw) as AntigravityHookInput) : {};
-  const output = handleAntigravityHook(eventArg, input);
-  process.stdout.write(JSON.stringify(output));
+  process.stdout.write(JSON.stringify(handleAntigravityHook(eventArg, input)));
 }
 
-// Run when executed directly as dist/hooks-dispatch.mjs
 if (process.argv[1] && /hooks-dispatch\.(?:mjs|ts|js)$/.test(process.argv[1])) {
   runCliEntrypoint();
 }

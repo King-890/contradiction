@@ -42,25 +42,18 @@ function countBySeverity(findings: ContradictionFinding[]): Record<Severity, num
   return counts;
 }
 
-export function createContradictionMcpServer(): McpServer {
-  const server = new McpServer({
-    name: "contradiction-engine",
-    version: "1.0.0"
-  });
+function jsonTextResult(data: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
+}
 
+function registerDashboardAndFeedback(server: McpServer): void {
   registerAppResource(
     server,
     "Contradiction Dashboard",
     DASHBOARD_URI,
     { description: "Interactive Contradiction audit dashboard and Tricorder feedback viewer" },
     async () => ({
-      contents: [
-        {
-          uri: DASHBOARD_URI,
-          mimeType: RESOURCE_MIME_TYPE,
-          text: loadDashboardHtml()
-        }
-      ]
+      contents: [{ uri: DASHBOARD_URI, mimeType: RESOURCE_MIME_TYPE, text: loadDashboardHtml() }]
     })
   );
 
@@ -74,10 +67,7 @@ export function createContradictionMcpServer(): McpServer {
         workspaceRoot: z.string().optional().describe("Optional workspace path (defaults to current working directory).")
       },
       _meta: {
-        ui: {
-          resourceUri: DASHBOARD_URI,
-          visibility: ["model", "app"]
-        },
+        ui: { resourceUri: DASHBOARD_URI, visibility: ["model", "app"] },
         "com.google.antigravity/ui": {
           entrypoints: [
             { type: "aux_pane", title: "Contradiction" },
@@ -90,10 +80,7 @@ export function createContradictionMcpServer(): McpServer {
       const root = path.resolve(workspaceRoot || process.cwd());
       const profile = profileProject(root);
       const cfg = loadConfig(root);
-      const raw = [
-        ...scanWorkspaceRuleSecurity(root),
-        ...(await contradictDiff(root))
-      ];
+      const raw = [...scanWorkspaceRuleSecurity(root), ...(await contradictDiff(root))];
       const { active } = applyTelemetryFilters(raw, root);
       const payload = {
         workspaceRoot: root,
@@ -104,32 +91,51 @@ export function createContradictionMcpServer(): McpServer {
         counts: countBySeverity(active),
         findings: active
       };
-      return {
-        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-        structuredContent: payload
-      };
+      return { ...jsonTextResult(payload), structuredContent: payload };
     }
   );
 
+  registerAppTool(
+    server,
+    "contradict_feedback",
+    {
+      description: "Record Tricorder-style 'not_useful' feedback or suppress a finding fingerprint so noisy heuristic rules automatically self-demote.",
+      inputSchema: {
+        workspaceRoot: z.string().optional(),
+        fingerprint: z.string().optional(),
+        ruleId: z.string().optional(),
+        reason: z.string(),
+        notUseful: z.boolean().default(true),
+        scope: z.enum(["project", "global"]).default("project")
+      },
+      _meta: { ui: { resourceUri: DASHBOARD_URI, visibility: ["model", "app"] } }
+    },
+    async ({ workspaceRoot, fingerprint, ruleId, reason, notUseful, scope }) => {
+      const store = recordFeedback({
+        workspaceRoot: workspaceRoot ? path.resolve(workspaceRoot) : undefined,
+        fingerprint,
+        ruleId,
+        reason,
+        notUseful,
+        scope
+      });
+      return jsonTextResult({ updated: true, telemetry: loadTelemetry(workspaceRoot), store });
+    }
+  );
+}
+
+function registerCoreAuditTools(server: McpServer): void {
   server.tool(
     "contradict_profile_project",
     "Profile a repository's stacks, monorepo subpackages, test/typecheck/lint/build commands, instruction files, and rule-file security posture.",
-    {
-      workspaceRoot: z.string().describe("Absolute path to the repository or workspace root.")
-    },
+    { workspaceRoot: z.string().describe("Absolute path to the repository or workspace root.") },
     async ({ workspaceRoot }) => {
       const root = path.resolve(workspaceRoot);
-      const profile = profileProject(root);
-      const securityFindings = scanWorkspaceRuleSecurity(root);
-      const config = loadConfig(root);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({ profile, mode: config.mode, securityFindings }, null, 2)
-          }
-        ]
-      };
+      return jsonTextResult({
+        profile: profileProject(root),
+        mode: loadConfig(root).mode,
+        securityFindings: scanWorkspaceRuleSecurity(root)
+      });
     }
   );
 
@@ -145,24 +151,13 @@ export function createContradictionMcpServer(): McpServer {
       const { findings, verifiedClaims } = auditClaims(root, claimText);
       const { active, suppressedCount } = applyTelemetryFilters(findings, root);
       recordRuleTriggers(active, root);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                verdict: summarizeVerdict(active),
-                counts: countBySeverity(active),
-                suppressedCount,
-                verifiedClaims,
-                findings: active
-              },
-              null,
-              2
-            )
-          }
-        ]
-      };
+      return jsonTextResult({
+        verdict: summarizeVerdict(active),
+        counts: countBySeverity(active),
+        suppressedCount,
+        verifiedClaims,
+        findings: active
+      });
     }
   );
 
@@ -177,69 +172,47 @@ export function createContradictionMcpServer(): McpServer {
     },
     async ({ workspaceRoot, staged, baseRef, writeSarif }) => {
       const root = path.resolve(workspaceRoot);
-      const raw = await contradictDiff(root, { staged, baseRef });
-      const { active, suppressedCount } = applyTelemetryFilters(raw, root);
+      const { active, suppressedCount } = applyTelemetryFilters(await contradictDiff(root, { staged, baseRef }), root);
       recordRuleTriggers(active, root);
-
       let sarifPath: string | undefined;
       if (writeSarif) {
         sarifPath = path.join(root, ".contradiction", "diagnostics.sarif");
         fs.mkdirSync(path.dirname(sarifPath), { recursive: true });
         fs.writeFileSync(sarifPath, JSON.stringify(buildSarifReport(active, root), null, 2), "utf8");
       }
-
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                verdict: summarizeVerdict(active),
-                counts: countBySeverity(active),
-                suppressedCount,
-                sarifPath,
-                findings: active
-              },
-              null,
-              2
-            )
-          }
-        ]
-      };
+      return jsonTextResult({
+        verdict: summarizeVerdict(active),
+        counts: countBySeverity(active),
+        suppressedCount,
+        sarifPath,
+        findings: active
+      });
     }
   );
+}
 
+function registerResearchAndVerifyTools(server: McpServer): void {
   server.tool(
     "contradict_deep_research",
     "Verify packages against npm/PyPI/crates.io/proxy.golang.org registries, check version-resolved OSV.dev CVEs (including lockfiles), and inspect installed .d.ts type signatures.",
     {
       workspaceRoot: z.string().describe("Absolute path to the workspace root."),
-      packages: z
-        .array(
-          z.object({
-            name: z.string(),
-            ecosystem: z.enum(["npm", "pypi", "cargo", "go"]),
-            version: z.string().optional()
-          })
-        )
-        .describe("Packages to verify."),
-      scanLockfiles: z.boolean().optional().describe("Also scan lockfiles (package-lock.json / Cargo.lock) for known OSV CVEs."),
-      allowNetwork: z.boolean().optional().describe("Allow live registry/OSV HTTP lookups (default true).")
+      packages: z.array(
+        z.object({ name: z.string(), ecosystem: z.enum(["npm", "pypi", "cargo", "go"]), version: z.string().optional() })
+      ),
+      scanLockfiles: z.boolean().optional(),
+      allowNetwork: z.boolean().optional()
     },
     async ({ workspaceRoot, packages, scanLockfiles, allowNetwork }) => {
       const root = path.resolve(workspaceRoot);
-      const cfg = loadConfig(root);
-      const net = allowNetwork ?? cfg.enableNetworkResearch;
-
+      const net = allowNetwork ?? loadConfig(root).enableNetworkResearch;
       const registryResults = [];
       const findings: ContradictionFinding[] = [];
       const localSignatures = [];
       const resolvedForCve = [];
 
       for (const pkg of packages) {
-        const res = await verifyPackageInRegistry(pkg.name, pkg.ecosystem as Ecosystem, {
-          allowNetwork: net
-        });
+        const res = await verifyPackageInRegistry(pkg.name, pkg.ecosystem as Ecosystem, { allowNetwork: net });
         registryResults.push(res);
         findings.push(...packageCheckToFindings(res));
         let localVer: string | undefined;
@@ -250,38 +223,20 @@ export function createContradictionMcpServer(): McpServer {
             localVer = sig.installedVersion;
           }
         }
-        resolvedForCve.push({
-          ...pkg,
-          version: pkg.version ?? localVer ?? res.latestVersion
-        });
+        resolvedForCve.push({ ...pkg, version: pkg.version ?? localVer ?? res.latestVersion });
       }
-
       const lockPkgs = scanLockfiles ? extractLockfilePackages(root) : [];
-      const cveRes = await checkPackagesForCves([...resolvedForCve, ...lockPkgs], {
-        allowNetwork: net,
-        workspaceRoot: root
-      });
+      const cveRes = await checkPackagesForCves([...resolvedForCve, ...lockPkgs], { allowNetwork: net, workspaceRoot: root });
       findings.push(...cveRes.findings);
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                verdict: summarizeVerdict(findings),
-                offline: cveRes.offline,
-                skippedUnversioned: cveRes.skippedUnversioned,
-                registryResults,
-                localSignatures,
-                findings
-              },
-              null,
-              2
-            )
-          }
-        ]
-      };
+      return jsonTextResult({
+        verdict: summarizeVerdict(findings),
+        offline: cveRes.offline,
+        skippedUnversioned: cveRes.skippedUnversioned,
+        registryResults,
+        localSignatures,
+        findings
+      });
     }
   );
 
@@ -296,34 +251,11 @@ export function createContradictionMcpServer(): McpServer {
     },
     async ({ workspaceRoot, targetFiles, testCommand, maxMutants }) => {
       const root = path.resolve(workspaceRoot);
-      const profile = profileProject(root);
-      const cmd = testCommand || profile.verifyCommands.test;
+      const cmd = testCommand || profileProject(root).verifyCommands.test;
       if (!cmd) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  verdict: "UNVERIFIED_CLAIM",
-                  error: "No test command detected or provided for mutation probing."
-                },
-                null,
-                2
-              )
-            }
-          ]
-        };
+        return jsonTextResult({ verdict: "UNVERIFIED_CLAIM", error: "No test command detected or provided for mutation probing." });
       }
-      const res = runDifferentialMutationProbe({
-        workspaceRoot: root,
-        targetFiles,
-        testCommand: cmd,
-        maxMutants: maxMutants ?? 5
-      });
-      return {
-        content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
-      };
+      return jsonTextResult(runDifferentialMutationProbe({ workspaceRoot: root, targetFiles, testCommand: cmd, maxMutants: maxMutants ?? 5 }));
     }
   );
 
@@ -338,53 +270,32 @@ export function createContradictionMcpServer(): McpServer {
       const root = path.resolve(workspaceRoot);
       const profile = profileProject(root);
       const commandResults: Array<{ stage: string; command: string; passed: boolean; output: string }> = [];
-
       const stages: Array<[string, string | undefined]> = [
         ["typecheck", profile.verifyCommands.typecheck],
         ["lint", profile.verifyCommands.lint],
         ["test", profile.verifyCommands.test],
         ["build", profile.verifyCommands.build]
       ];
-
       for (const [stage, cmd] of stages) {
         if (!cmd) continue;
         try {
-          const out = execSync(cmd, {
-            cwd: root,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-            timeout: 120_000
-          });
+          const out = execSync(cmd, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
           commandResults.push({ stage, command: cmd, passed: true, output: out.slice(-1500) });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          commandResults.push({ stage, command: cmd, passed: false, output: msg.slice(-1500) });
+          commandResults.push({ stage, command: cmd, passed: false, output: (err instanceof Error ? err.message : String(err)).slice(-1500) });
         }
       }
-
       const diffFindings = await contradictDiff(root);
       const claimFindings = specText ? auditClaims(root, specText).findings : [];
       const { active } = applyTelemetryFilters([...diffFindings, ...claimFindings], root);
       const allPassed = commandResults.every((c) => c.passed);
       const hasBlockers = active.some((f) => f.severity === "BLOCKER" || f.severity === "HIGH");
-
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                verdict: allPassed && !hasBlockers ? "VERIFIED" : "CONTRADICTED_BY_EVIDENCE",
-                commandResults,
-                counts: countBySeverity(active),
-                findings: active
-              },
-              null,
-              2
-            )
-          }
-        ]
-      };
+      return jsonTextResult({
+        verdict: allPassed && !hasBlockers ? "VERIFIED" : "CONTRADICTED_BY_EVIDENCE",
+        commandResults,
+        counts: countBySeverity(active),
+        findings: active
+      });
     }
   );
 
@@ -408,68 +319,21 @@ export function createContradictionMcpServer(): McpServer {
     },
     async ({ workspaceRoot, action, rule }) => {
       const root = path.resolve(workspaceRoot);
-      if (action === "add" && rule) {
-        const savedPath = addInvariant(root, rule);
-        return {
-          content: [{ type: "text", text: JSON.stringify({ savedPath, rule }, null, 2) }]
-        };
-      }
-      const rules = loadInvariants(root);
-      return {
-        content: [{ type: "text", text: JSON.stringify({ rules }, null, 2) }]
-      };
+      if (action === "add" && rule) return jsonTextResult({ savedPath: addInvariant(root, rule), rule });
+      return jsonTextResult({ rules: loadInvariants(root) });
     }
   );
+}
 
-  registerAppTool(
-    server,
-    "contradict_feedback",
-    {
-      description: "Record Tricorder-style 'not_useful' feedback or suppress a finding fingerprint so noisy heuristic rules automatically self-demote.",
-      inputSchema: {
-        workspaceRoot: z.string().optional(),
-        fingerprint: z.string().optional(),
-        ruleId: z.string().optional(),
-        reason: z.string(),
-        notUseful: z.boolean().default(true),
-        scope: z.enum(["project", "global"]).default("project")
-      },
-      _meta: {
-        ui: {
-          resourceUri: DASHBOARD_URI,
-          visibility: ["model", "app"]
-        }
-      }
-    },
-    async ({ workspaceRoot, fingerprint, ruleId, reason, notUseful, scope }) => {
-      const store = recordFeedback({
-        workspaceRoot: workspaceRoot ? path.resolve(workspaceRoot) : undefined,
-        fingerprint,
-        ruleId,
-        reason,
-        notUseful,
-        scope
-      });
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              { updated: true, telemetry: loadTelemetry(workspaceRoot), store },
-              null,
-              2
-            )
-          }
-        ]
-      };
-    }
-  );
-
+export function createContradictionMcpServer(): McpServer {
+  const server = new McpServer({ name: "contradiction-engine", version: "1.0.0" });
+  registerDashboardAndFeedback(server);
+  registerCoreAuditTools(server);
+  registerResearchAndVerifyTools(server);
   return server;
 }
 
 if (process.argv[1] && /mcp-server\.(?:mjs|ts|js)$/.test(process.argv[1])) {
   const server = createContradictionMcpServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await server.connect(new StdioServerTransport());
 }

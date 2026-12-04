@@ -59,10 +59,7 @@ function hasFlag(args: string[], flag: string): boolean {
 
 function getFlagValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
-  if (idx !== -1 && idx + 1 < args.length) {
-    return args[idx + 1];
-  }
-  return undefined;
+  return idx !== -1 && idx + 1 < args.length ? args[idx + 1] : undefined;
 }
 
 function severityRank(s: Severity): number {
@@ -99,14 +96,8 @@ function printFindings(findings: ContradictionFinding[]): void {
   }
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const cmd = args[0] || "help";
-  const pkgRoot = resolvePackageRoot();
-  const cwd = process.cwd();
-
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") {
-    console.log(`contradict — Adversarial Verification & Deep-Research Plugin CLI
+function printHelp(): void {
+  console.log(`contradict — Adversarial Verification & Deep-Research Plugin CLI
 
 Commands:
   install [--global] [--all-ides] [--global-git-hooks] [--mode balanced|strict|advisory]
@@ -120,179 +111,188 @@ Commands:
   lsp [--stdio]
   feedback --fingerprint <hash> [--rule <id>] --reason "<text>" [--global]
   doctor [--dir <path>]`);
-    return;
-  }
+}
 
-  if (cmd === "install") {
-    const mode = (getFlagValue(args, "--mode") as ContradictionMode | undefined) ?? "balanced";
-    const globalCfgPath = path.join(getGlobalContradictionDir(), "config.json");
-    safeWriteJson(globalCfgPath, { ...DEFAULT_CONFIG, mode });
+function runInstall(args: string[], pkgRoot: string): void {
+  const mode = (getFlagValue(args, "--mode") as ContradictionMode | undefined) ?? "balanced";
+  safeWriteJson(path.join(getGlobalContradictionDir(), "config.json"), { ...DEFAULT_CONFIG, mode });
+  const agy = installAntigravityPlugin(pkgRoot, os.homedir());
+  console.log(`Antigravity plugin installed (${agy.method}): ${agy.targetDir}`);
 
-    const agy = installAntigravityPlugin(pkgRoot, os.homedir());
-    console.log(`Antigravity plugin installed (${agy.method}): ${agy.targetDir}`);
-
-    if (hasFlag(args, "--all-ides")) {
-      const backupDir = getBackupDir();
-      const claude = installClaudeCodeGlobal(pkgRoot, os.homedir(), backupDir);
-      const cursor = installCursorGlobal(pkgRoot, os.homedir(), backupDir);
-      const vscode = installVsCodeGlobal(pkgRoot, os.homedir(), backupDir);
-      const codex = installCodexAndWindsurfGlobal(pkgRoot, os.homedir(), backupDir);
-      console.log(
-        `External IDE/AI adapters updated:\n  ${[...claude, ...cursor, ...vscode, ...codex].join("\n  ")}`
-      );
-    }
-
-    if (hasFlag(args, "--global-git-hooks")) {
-      const hooksDir = installGlobalGitHooks(pkgRoot);
-      console.log(`Global git core.hooksPath configured: ${hooksDir}`);
-    }
-    return;
-  }
-
-  if (cmd === "uninstall") {
-    const removedAgy = uninstallAntigravityPlugin(os.homedir());
-    console.log(`Antigravity plugin removed: ${removedAgy}`);
-    if (hasFlag(args, "--all")) {
-      const backupDir = getBackupDir();
-      uninstallClaudeCodeGlobal(os.homedir(), backupDir);
-      uninstallCursorGlobal(os.homedir(), backupDir);
-      uninstallVsCodeGlobal(os.homedir(), backupDir);
-      uninstallCodexAndWindsurfGlobal(os.homedir(), backupDir);
-      uninstallGlobalGitHooks();
-      console.log("All external IDE/AI adapters and global git hooks cleanly removed.");
-    }
-    return;
-  }
-
-  if (cmd === "attach") {
-    const targetDir = path.resolve(args[1] && !args[1].startsWith("-") ? args[1] : cwd);
-    const targetsRaw = getFlagValue(args, "--targets") ?? "cursor,vscode,claude,codex,windsurf,git";
-    const targets = new Set(targetsRaw.split(",").map((t) => t.trim().toLowerCase()));
+  if (hasFlag(args, "--all-ides")) {
     const backupDir = getBackupDir();
-    const touched: string[] = [];
-
-    if (targets.has("claude")) touched.push(...attachClaudeCodeRepo(targetDir, pkgRoot, backupDir));
-    if (targets.has("cursor")) touched.push(...attachCursorRepo(targetDir, pkgRoot, backupDir));
-    if (targets.has("vscode")) touched.push(...attachVsCodeCopilotRepo(targetDir, pkgRoot, backupDir));
-    if (targets.has("codex") || targets.has("windsurf")) {
-      touched.push(...attachCodexAndWindsurfRepo(targetDir, pkgRoot, backupDir));
-    }
-    if (targets.has("git")) touched.push(...attachGitAndCiRepo(targetDir, pkgRoot));
-
-    console.log(`Attached Contradiction adapters to ${targetDir}:\n  ${touched.join("\n  ")}`);
-    return;
-  }
-
-  if (cmd === "init") {
-    const targetDir = path.resolve(args[1] && !args[1].startsWith("-") ? args[1] : cwd);
-    const cfgPath = path.join(targetDir, ".contradiction", "config.json");
-    if (!fs.existsSync(cfgPath)) safeWriteJson(cfgPath, DEFAULT_CONFIG);
-    const invPath = addInvariant(targetDir, {
-      id: "INV_NO_DEBUG_CONSOLE_LOG",
-      description: "Avoid leftover console.log statements in production source files",
-      severity: "INFO",
-      paths: ["src/**/*.ts"],
-      forbiddenRegex: "\\bconsole\\.log\\("
-    });
-    console.log(`Initialized:\n  ${cfgPath}\n  ${invPath}`);
-    return;
-  }
-
-  if (cmd === "audit") {
-    const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
-    const staged = hasFlag(args, "--staged");
-    const baseRef = getFlagValue(args, "--base");
-    const claimsFile = getFlagValue(args, "--claims");
-    const failOn = getFlagValue(args, "--fail-on");
-
-    const diffFindings = await contradictDiff(root, { staged, baseRef });
-    const secFindings = scanWorkspaceRuleSecurity(root);
-    const claimFindings =
-      claimsFile && fs.existsSync(path.resolve(root, claimsFile))
-        ? auditClaims(root, fs.readFileSync(path.resolve(root, claimsFile), "utf8")).findings
-        : [];
-    const depFindings = hasFlag(args, "--deps")
-      ? (await checkPackagesForCves(extractLockfilePackages(root), { workspaceRoot: root })).findings
-      : [];
-
-    const { active } = applyTelemetryFilters(
-      [...secFindings, ...diffFindings, ...claimFindings, ...depFindings],
-      root
-    );
-
-    if (hasFlag(args, "--sarif")) {
-      const sarifPath = path.join(root, ".contradiction", "diagnostics.sarif");
-      fs.mkdirSync(path.dirname(sarifPath), { recursive: true });
-      fs.writeFileSync(sarifPath, JSON.stringify(buildSarifReport(active, root), null, 2), "utf8");
-    }
-
-    if (hasFlag(args, "--json")) {
-      console.log(JSON.stringify({ workspaceRoot: root, findings: active }, null, 2));
-    } else {
-      printFindings(active);
-    }
-
-    if (meetsFailThreshold(active, failOn)) {
-      process.exitCode = 1;
-    }
-    return;
-  }
-
-  if (cmd === "mutate") {
-    const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
-    const profile = profileProject(root);
-    const testCommand = getFlagValue(args, "--test-cmd") ?? profile.verifyCommands.test;
-    const maxMutants = Number(getFlagValue(args, "--max") ?? "5");
-    const files = args.slice(1).filter((a) => !a.startsWith("-"));
-    if (!testCommand) {
-      console.error("No test command detected. Pass --test-cmd \"...\".");
-      process.exitCode = 1;
-      return;
-    }
-    const res = runDifferentialMutationProbe({
-      workspaceRoot: root,
-      targetFiles: files,
-      testCommand,
-      maxMutants
-    });
-    console.log(JSON.stringify(res, null, 2));
-    if (res.survived > 0 || !res.baselinePassed) process.exitCode = 1;
-    return;
-  }
-
-  if (cmd === "verify") {
-    const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
-    const profile = profileProject(root);
-    const checks: Array<[string, string | undefined]> = [
-      ["typecheck", profile.verifyCommands.typecheck],
-      ["lint", profile.verifyCommands.lint],
-      ["test", profile.verifyCommands.test],
-      ["build", profile.verifyCommands.build]
+    const touched = [
+      ...installClaudeCodeGlobal(pkgRoot, os.homedir(), backupDir),
+      ...installCursorGlobal(pkgRoot, os.homedir(), backupDir),
+      ...installVsCodeGlobal(pkgRoot, os.homedir(), backupDir),
+      ...installCodexAndWindsurfGlobal(pkgRoot, os.homedir(), backupDir)
     ];
+    console.log(`External IDE/AI adapters updated:\n  ${touched.join("\n  ")}`);
+  }
+  if (hasFlag(args, "--global-git-hooks")) {
+    console.log(`Global git core.hooksPath configured: ${installGlobalGitHooks(pkgRoot)}`);
+  }
+}
 
-    let allOk = true;
-    for (const [stage, command] of checks) {
-      if (!command) continue;
-      console.log(`Running ${stage}: ${command}`);
-      try {
-        execSync(command, { cwd: root, stdio: "inherit" });
-      } catch {
-        console.error(`FAILED ${stage}: ${command}`);
-        allOk = false;
-      }
-    }
+function runUninstall(args: string[]): void {
+  console.log(`Antigravity plugin removed: ${uninstallAntigravityPlugin(os.homedir())}`);
+  if (!hasFlag(args, "--all")) return;
+  const backupDir = getBackupDir();
+  uninstallClaudeCodeGlobal(os.homedir(), backupDir);
+  uninstallCursorGlobal(os.homedir(), backupDir);
+  uninstallVsCodeGlobal(os.homedir(), backupDir);
+  uninstallCodexAndWindsurfGlobal(os.homedir(), backupDir);
+  uninstallGlobalGitHooks();
+  console.log("All external IDE/AI adapters and global git hooks cleanly removed.");
+}
 
-    const diffFindings = await contradictDiff(root);
-    const secFindings = scanWorkspaceRuleSecurity(root);
-    const { active } = applyTelemetryFilters([...secFindings, ...diffFindings], root);
-    printFindings(active);
+function runAttach(args: string[], pkgRoot: string, cwd: string): void {
+  const targetDir = path.resolve(args[1] && !args[1].startsWith("-") ? args[1] : cwd);
+  const targetsRaw = getFlagValue(args, "--targets") ?? "cursor,vscode,claude,codex,windsurf,git";
+  const targets = new Set(targetsRaw.split(",").map((t) => t.trim().toLowerCase()));
+  const backupDir = getBackupDir();
+  const touched: string[] = [];
 
-    if (!allOk || meetsFailThreshold(active, "high")) {
-      process.exitCode = 1;
-    }
+  if (targets.has("claude")) touched.push(...attachClaudeCodeRepo(targetDir, pkgRoot, backupDir));
+  if (targets.has("cursor")) touched.push(...attachCursorRepo(targetDir, pkgRoot, backupDir));
+  if (targets.has("vscode")) touched.push(...attachVsCodeCopilotRepo(targetDir, pkgRoot, backupDir));
+  if (targets.has("codex") || targets.has("windsurf")) {
+    touched.push(...attachCodexAndWindsurfRepo(targetDir, pkgRoot, backupDir));
+  }
+  if (targets.has("git")) touched.push(...attachGitAndCiRepo(targetDir, pkgRoot));
+  console.log(`Attached Contradiction adapters to ${targetDir}:\n  ${touched.join("\n  ")}`);
+}
+
+function runInit(args: string[], cwd: string): void {
+  const targetDir = path.resolve(args[1] && !args[1].startsWith("-") ? args[1] : cwd);
+  const cfgPath = path.join(targetDir, ".contradiction", "config.json");
+  if (!fs.existsSync(cfgPath)) safeWriteJson(cfgPath, DEFAULT_CONFIG);
+  const invPath = addInvariant(targetDir, {
+    id: "INV_NO_DEBUG_CONSOLE_LOG",
+    description: "Avoid leftover console.log statements in production source files",
+    severity: "INFO",
+    paths: ["src/**/*.ts"],
+    forbiddenRegex: "\\bconsole\\.log\\("
+  });
+  console.log(`Initialized:\n  ${cfgPath}\n  ${invPath}`);
+}
+
+async function runAudit(args: string[], cwd: string): Promise<void> {
+  const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
+  const staged = hasFlag(args, "--staged");
+  const baseRef = getFlagValue(args, "--base");
+  const claimsFile = getFlagValue(args, "--claims");
+  const failOn = getFlagValue(args, "--fail-on");
+
+  const diffFindings = await contradictDiff(root, { staged, baseRef });
+  const secFindings = scanWorkspaceRuleSecurity(root);
+  const claimFindings =
+    claimsFile && fs.existsSync(path.resolve(root, claimsFile))
+      ? auditClaims(root, fs.readFileSync(path.resolve(root, claimsFile), "utf8")).findings
+      : [];
+  const depFindings = hasFlag(args, "--deps")
+    ? (await checkPackagesForCves(extractLockfilePackages(root), { workspaceRoot: root })).findings
+    : [];
+
+  const { active } = applyTelemetryFilters([...secFindings, ...diffFindings, ...claimFindings, ...depFindings], root);
+  if (hasFlag(args, "--sarif")) {
+    const sarifPath = path.join(root, ".contradiction", "diagnostics.sarif");
+    fs.mkdirSync(path.dirname(sarifPath), { recursive: true });
+    fs.writeFileSync(sarifPath, JSON.stringify(buildSarifReport(active, root), null, 2), "utf8");
+  }
+  if (hasFlag(args, "--json")) console.log(JSON.stringify({ workspaceRoot: root, findings: active }, null, 2));
+  else printFindings(active);
+
+  if (meetsFailThreshold(active, failOn)) process.exitCode = 1;
+}
+
+function runMutate(args: string[], cwd: string): void {
+  const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
+  const profile = profileProject(root);
+  const testCommand = getFlagValue(args, "--test-cmd") ?? profile.verifyCommands.test;
+  const maxMutants = Number(getFlagValue(args, "--max") ?? "5");
+  const files = args.slice(1).filter((a) => !a.startsWith("-"));
+  if (!testCommand) {
+    console.error("No test command detected. Pass --test-cmd \"...\".");
+    process.exitCode = 1;
     return;
   }
+  const res = runDifferentialMutationProbe({ workspaceRoot: root, targetFiles: files, testCommand, maxMutants });
+  console.log(JSON.stringify(res, null, 2));
+  if (res.survived > 0 || !res.baselinePassed) process.exitCode = 1;
+}
 
+async function runVerify(args: string[], cwd: string): Promise<void> {
+  const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
+  const profile = profileProject(root);
+  const checks: Array<[string, string | undefined]> = [
+    ["typecheck", profile.verifyCommands.typecheck],
+    ["lint", profile.verifyCommands.lint],
+    ["test", profile.verifyCommands.test],
+    ["build", profile.verifyCommands.build]
+  ];
+  let allOk = true;
+  for (const [stage, command] of checks) {
+    if (!command) continue;
+    console.log(`Running ${stage}: ${command}`);
+    try {
+      execSync(command, { cwd: root, stdio: "inherit" });
+    } catch {
+      console.error(`FAILED ${stage}: ${command}`);
+      allOk = false;
+    }
+  }
+  const diffFindings = await contradictDiff(root);
+  const secFindings = scanWorkspaceRuleSecurity(root);
+  const { active } = applyTelemetryFilters([...secFindings, ...diffFindings], root);
+  printFindings(active);
+  if (!allOk || meetsFailThreshold(active, "high")) process.exitCode = 1;
+}
+
+function runDoctor(args: string[], pkgRoot: string, cwd: string): void {
+  const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
+  const profile = profileProject(root);
+  const cfg = loadConfig(root);
+  const telemetry = loadTelemetry(root);
+  console.log(
+    JSON.stringify(
+      {
+        nodeVersion: process.version,
+        packageRoot: pkgRoot,
+        antigravityPluginLinked: fs.existsSync(
+          path.join(os.homedir(), ".gemini", "config", "plugins", "contradiction", "plugin.json")
+        ),
+        artifactsBuilt: {
+          mcpServer: fs.existsSync(path.join(pkgRoot, "dist", "mcp-server.mjs")),
+          hooksDispatcher: fs.existsSync(path.join(pkgRoot, "dist", "hooks-dispatch.mjs")),
+          lspServer: fs.existsSync(path.join(pkgRoot, "dist", "lsp-server.mjs"))
+        },
+        mode: cfg.mode,
+        profile,
+        telemetryRulesCount: Object.keys(telemetry.rules).length
+      },
+      null,
+      2
+    )
+  );
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const cmd = args[0] || "help";
+  const pkgRoot = resolvePackageRoot();
+  const cwd = process.cwd();
+
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") return printHelp();
+  if (cmd === "install") return runInstall(args, pkgRoot);
+  if (cmd === "uninstall") return runUninstall(args);
+  if (cmd === "attach") return runAttach(args, pkgRoot, cwd);
+  if (cmd === "init") return runInit(args, cwd);
+  if (cmd === "audit") return runAudit(args, cwd);
+  if (cmd === "mutate") return runMutate(args, cwd);
+  if (cmd === "verify") return runVerify(args, cwd);
+  if (cmd === "lsp") return startLspServer();
+  if (cmd === "doctor") return runDoctor(args, pkgRoot, cwd);
   if (cmd === "watch") {
     const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
     await runWatcherPass(root);
@@ -302,54 +302,16 @@ Commands:
     });
     return;
   }
-
-  if (cmd === "lsp") {
-    startLspServer();
-    return;
-  }
-
   if (cmd === "feedback") {
-    const fingerprint = getFlagValue(args, "--fingerprint");
-    const ruleId = getFlagValue(args, "--rule");
-    const reason = getFlagValue(args, "--reason") ?? "Marked not useful by developer";
-    const scope = hasFlag(args, "--global") ? "global" : "project";
     const store = recordFeedback({
       workspaceRoot: cwd,
-      fingerprint,
-      ruleId,
-      reason,
+      fingerprint: getFlagValue(args, "--fingerprint"),
+      ruleId: getFlagValue(args, "--rule"),
+      reason: getFlagValue(args, "--reason") ?? "Marked not useful by developer",
       notUseful: true,
-      scope
+      scope: hasFlag(args, "--global") ? "global" : "project"
     });
     console.log(JSON.stringify(store, null, 2));
-    return;
-  }
-
-  if (cmd === "doctor") {
-    const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
-    const profile = profileProject(root);
-    const cfg = loadConfig(root);
-    const telemetry = loadTelemetry(root);
-    const agyInstalled = fs.existsSync(
-      path.join(os.homedir(), ".gemini", "config", "plugins", "contradiction", "plugin.json")
-    );
-    const mcpBuilt = fs.existsSync(path.join(pkgRoot, "dist", "mcp-server.mjs"));
-    const hooksBuilt = fs.existsSync(path.join(pkgRoot, "dist", "hooks-dispatch.mjs"));
-    console.log(
-      JSON.stringify(
-        {
-          nodeVersion: process.version,
-          packageRoot: pkgRoot,
-          antigravityPluginLinked: agyInstalled,
-          artifactsBuilt: { mcpServer: mcpBuilt, hooksDispatcher: hooksBuilt },
-          mode: cfg.mode,
-          profile,
-          telemetryRulesCount: Object.keys(telemetry.rules).length
-        },
-        null,
-        2
-      )
-    );
     return;
   }
 
