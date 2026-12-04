@@ -1,6 +1,6 @@
 {
   "name": "contradiction",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Research-hardened adversarial verification, deep-research grounding, AST/LSP diagnostics, and lifecycle gating plugin for AI agents, IDEs, Git hooks, and CI.",
   "type": "module",
   "author": "King-890",

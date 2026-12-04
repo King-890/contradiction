@@ -1,7 +1,7 @@
 {
   "$schema": "https://modelcontextprotocol.io/schema/server.json",
   "name": "io.github.King-890/contradiction",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "title": "Contradiction Adversarial Verifier",
   "description": "Evidence-grounded adversarial verification, deep-research grounding, AST/architecture/contract auditing, and lifecycle gating for AI agents and IDEs.",
   "repository": {

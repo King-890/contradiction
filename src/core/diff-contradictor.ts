@@ -3,11 +3,13 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { analyzeArchitectureGraph } from "./architecture-graph.js";
 import { analyzeFileWithTreeSitter } from "./ast-engine.js";
+import { auditAsyncLifecycles } from "./async-auditor.js";
 import { loadConfig, makeFingerprint, toPosixRel } from "./config.js";
 import { auditEnvContracts } from "./contract-auditor.js";
 import { inspectStructuralErosion } from "./erosion-meter.js";
 import { evaluateInvariantsOnFile, loadInvariants } from "./invariants.js";
 import { isRuleOrSettingsFile, scanInstructionContent } from "./rule-security.js";
+import { inspectSecurityCwes } from "./security-cwe.js";
 import { inspectTestIntegrity, isTestFile } from "./test-integrity.js";
 import type { ContradictionFinding } from "./types.js";
 
@@ -430,6 +432,38 @@ async function detectSignatureDriftCallers(
   return findings;
 }
 
+export async function auditSingleFileContent(options: {
+  relPath: string;
+  content: string;
+  addedLines: Array<{ line: number; text: string }>;
+  removedLines?: Array<{ line: number; text: string }>;
+}): Promise<ContradictionFinding[]> {
+  const { relPath, content, addedLines, removedLines = [] } = options;
+  const out: ContradictionFinding[] = [];
+  if (isRuleOrSettingsFile(relPath)) {
+    out.push(...scanInstructionContent(content, relPath));
+  }
+  const fastFindings = inspectFileFastPatterns(relPath, addedLines, content);
+  const astFindings = await analyzeFileWithTreeSitter(relPath, content);
+  const astCatchLines = new Set(
+    astFindings
+      .filter((a) => a.id === "AST_EMPTY_CATCH" || a.id === "AST_EMPTY_EXCEPT_PASS")
+      .map((a) => a.line)
+  );
+  out.push(
+    ...fastFindings.filter((f) => !(f.id === "DIFF_SWALLOWED_ERROR" && astCatchLines.has(f.line))),
+    ...astFindings,
+    ...inspectSecurityCwes(relPath, content, addedLines),
+    ...inspectTestIntegrity({
+      relPath,
+      content,
+      addedLines: addedLines.map((l) => l.text),
+      removedLines: removedLines.map((l) => l.text)
+    })
+  );
+  return out;
+}
+
 export async function contradictDiff(
   workspaceRoot: string,
   options: { staged?: boolean; baseRef?: string; targetFiles?: string[] } = {}
@@ -488,29 +522,14 @@ export async function contradictDiff(
     if (isTestFile(pf.relPath)) addedTestLines += pf.addedLines.length;
     else if (/\.(?:[cm]?[jt]sx?|py|go|rs|java)$/.test(pf.relPath)) addedProdLines += pf.addedLines.length;
 
-    if (isRuleOrSettingsFile(pf.relPath)) {
-      findings.push(...scanInstructionContent(content, pf.relPath));
-    }
-
     findings.push(...evaluateInvariantsOnFile(root, pf.relPath, invariants));
-    const fastFindings = inspectFileFastPatterns(pf.relPath, pf.addedLines, content);
-    const astFindings = await analyzeFileWithTreeSitter(pf.relPath, content);
-    const astCatchLines = new Set(
-      astFindings
-        .filter((a) => a.id === "AST_EMPTY_CATCH" || a.id === "AST_EMPTY_EXCEPT_PASS")
-        .map((a) => a.line)
-    );
     findings.push(
-      ...fastFindings.filter((f) => !(f.id === "DIFF_SWALLOWED_ERROR" && astCatchLines.has(f.line))),
-      ...astFindings
-    );
-    findings.push(
-      ...inspectTestIntegrity({
+      ...(await auditSingleFileContent({
         relPath: pf.relPath,
         content,
-        addedLines: pf.addedLines.map((l) => l.text),
-        removedLines: pf.removedLines.map((l) => l.text)
-      })
+        addedLines: pf.addedLines,
+        removedLines: pf.removedLines
+      }))
     );
   }
 
@@ -521,6 +540,7 @@ export async function contradictDiff(
   findings.push(...auditEnvContracts(root, changedRelPaths));
   if (changedRelPaths.some((p) => /\.[cm]?[jt]sx?$/.test(p))) {
     findings.push(...(await analyzeArchitectureGraph(root)));
+    findings.push(...(await auditAsyncLifecycles(root, changedRelPaths)));
   }
   findings.push(
     ...inspectStructuralErosion({

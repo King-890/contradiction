@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe("Contradiction Universal MCP Server", () => {
-  it("lists and executes all 8 contradiction tools over stdio", async () => {
+  it("lists and executes all 10 contradiction tools over stdio", async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-mcp-"));
     tempDirs.push(ws);
     fs.writeFileSync(path.join(ws, "package.json"), JSON.stringify({ name: "mcp-ws", scripts: { test: "echo ok" } }));
@@ -38,6 +38,7 @@ describe("Contradiction Universal MCP Server", () => {
           "contradict_profile_project",
           "contradict_audit_claims",
           "contradict_diff",
+          "contradict_audit_requirements",
           "contradict_deep_research",
           "contradict_mutate_diff",
           "contradict_verify_completion",
@@ -69,6 +70,12 @@ describe("Contradiction Universal MCP Server", () => {
         arguments: { workspaceRoot: ws, claimText: "Modify `missing-file.ts` and `index.ts`" }
       });
       expect(JSON.stringify(claimRes)).toContain("CLAIM_MISSING_FILE");
+
+      const reqRes = await client.callTool({
+        name: "contradict_audit_requirements",
+        arguments: { specText: "Build a login endpoint and payment webhook" }
+      });
+      expect(JSON.stringify(reqRes)).toContain("AMBIGUITY_UNSPECIFIED_AXIS");
 
       const invRes = await client.callTool({
         name: "contradict_manage_invariants",

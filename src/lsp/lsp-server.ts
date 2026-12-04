@@ -11,13 +11,10 @@ import {
   type InitializeResult
 } from "vscode-languageserver/node";
 import { TextDocument } from "vscode-languageserver-textdocument";
-import { analyzeFileWithTreeSitter } from "../core/ast-engine.js";
 import { toPosixRel } from "../core/config.js";
-import { inspectFileFastPatterns } from "../core/diff-contradictor.js";
+import { auditSingleFileContent } from "../core/diff-contradictor.js";
 import { evaluateInvariantsOnFile, loadInvariants } from "../core/invariants.js";
-import { isRuleOrSettingsFile, scanInstructionContent } from "../core/rule-security.js";
 import { applyTelemetryFilters } from "../core/telemetry.js";
-import { inspectTestIntegrity } from "../core/test-integrity.js";
 import type { ContradictionFinding, Severity } from "../core/types.js";
 
 function mapSeverity(sev: Severity): DiagnosticSeverity {
@@ -70,23 +67,10 @@ export async function validateDocumentText(
   const relPath = toPosixRel(workspaceRoot, fsPath);
   const lines = text.split(/\r?\n/).map((lineText, idx) => ({ line: idx + 1, text: lineText }));
 
-  const raw: ContradictionFinding[] = [];
-  if (isRuleOrSettingsFile(relPath)) {
-    raw.push(...scanInstructionContent(text, relPath));
-  }
-  raw.push(...evaluateInvariantsOnFile(workspaceRoot, fsPath, loadInvariants(workspaceRoot)));
-  const fastFindings = inspectFileFastPatterns(relPath, lines, text);
-  const astFindings = await analyzeFileWithTreeSitter(relPath, text);
-  const astCatchLines = new Set(
-    astFindings
-      .filter((a) => a.id === "AST_EMPTY_CATCH" || a.id === "AST_EMPTY_EXCEPT_PASS")
-      .map((a) => a.line)
-  );
-  raw.push(
-    ...fastFindings.filter((f) => !(f.id === "DIFF_SWALLOWED_ERROR" && astCatchLines.has(f.line))),
-    ...astFindings,
-    ...inspectTestIntegrity({ relPath, content: text })
-  );
+  const raw: ContradictionFinding[] = [
+    ...evaluateInvariantsOnFile(workspaceRoot, fsPath, loadInvariants(workspaceRoot)),
+    ...(await auditSingleFileContent({ relPath, content: text, addedLines: lines }))
+  ];
 
   const { active } = applyTelemetryFilters(raw, workspaceRoot);
   return active.map((f) => {
@@ -131,7 +115,7 @@ export function startLspServer(): void {
     const t = setTimeout(async () => {
       try {
         const diagnostics = await validateDocumentText(doc.uri, doc.getText(), rootFolder);
-        connection.sendDiagnostics({ uri: doc.uri, diagnostics });
+        await connection.sendDiagnostics({ uri: doc.uri, diagnostics });
       } catch {
         // Keep LSP responsive even on malformed edits
       }
@@ -143,7 +127,7 @@ export function startLspServer(): void {
   documents.onDidChangeContent((e) => scheduleValidate(e.document));
   documents.onDidSave((e) => scheduleValidate(e.document));
   documents.onDidClose((e) => {
-    connection.sendDiagnostics({ uri: e.document.uri, diagnostics: [] });
+    void connection.sendDiagnostics({ uri: e.document.uri, diagnostics: [] });
   });
 
   documents.listen(connection);

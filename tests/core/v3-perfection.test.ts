@@ -1,0 +1,113 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { auditRequirementsAmbiguity } from "../../src/core/ambiguity-auditor.js";
+import { auditAsyncLifecycles } from "../../src/core/async-auditor.js";
+import { inspectSecurityCwes } from "../../src/core/security-cwe.js";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("Contradiction v3.0.0 Perfection Modules", () => {
+  it("inspectSecurityCwes flags SQLi, XSS, permissive RLS, disabled TLS, weak RNG, and CORS credentials*", () => {
+    const vulnerableTs = [
+      "const q = `SELECT * FROM users WHERE id = ${userId}`;",
+      "el.innerHTML = userBio;",
+      "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';",
+      "const sessionToken = Math.random().toString(36);",
+      "const corsOpts = { origin: '*', credentials: true };"
+    ].join("\n");
+
+    const tsFindings = inspectSecurityCwes("src/api.ts", vulnerableTs);
+    const ids = tsFindings.map((f) => f.id);
+    expect(ids).toContain("SEC_SQL_INTERPOLATION");
+    expect(ids).toContain("SEC_XSS_SINK");
+    expect(ids).toContain("SEC_TLS_DISABLED");
+    expect(ids).toContain("SEC_WEAK_RANDOM_TOKEN");
+    expect(ids).toContain("SEC_CORS_WILDCARD_CREDENTIALS");
+
+    const sqlFindings = inspectSecurityCwes(
+      "supabase/migration.sql",
+      "CREATE POLICY open_read ON docs FOR SELECT USING (true);"
+    );
+    expect(sqlFindings.map((f) => f.id)).toContain("SEC_PERMISSIVE_RLS");
+  });
+
+  it("inspectSecurityCwes does not false-positive on parameterized SQL, crypto RNG, or test files", () => {
+    const safeTs = [
+      "const q = db.query('SELECT * FROM users WHERE id = $1', [userId]);",
+      "el.textContent = userBio;",
+      "const sessionToken = crypto.randomUUID();",
+      "const corsOpts = { origin: 'https://app.example.com', credentials: true };"
+    ].join("\n");
+
+    expect(inspectSecurityCwes("src/safe.ts", safeTs)).toEqual([]);
+    expect(
+      inspectSecurityCwes("tests/api.test.ts", "const sessionToken = Math.random().toString(36);")
+    ).toEqual([]);
+  });
+
+  it("auditRequirementsAmbiguity detects underspecified auth, persistence, error, concurrency, and acceptance axes", () => {
+    const vague = auditRequirementsAmbiguity("Build a user login endpoint and billing webhook");
+    expect(vague.verdict).toBe("UNVERIFIED_CLAIM");
+    expect(vague.clarityScore).toBeLessThan(80);
+    expect(vague.missingAxes).toContain("Auth & Access Control");
+    expect(vague.missingAxes).toContain("Concurrency & Idempotency");
+    expect(vague.missingAxes).toContain("Acceptance Criteria");
+    expect(vague.suggestedQuestions.length).toBeGreaterThanOrEqual(3);
+
+    const concrete = auditRequirementsAmbiguity(
+      "Add JWT-authenticated /api/billing endpoint using Postgres transactions with unique idempotency keys, Zod schema validation returning HTTP 400 on invalid input, and Vitest tests verifying 401 when unauthenticated."
+    );
+    expect(concrete.verdict).toBe("VERIFIED");
+    expect(concrete.clarityScore).toBe(100);
+    expect(concrete.missingAxes).toEqual([]);
+  });
+
+  it("auditAsyncLifecycles catches unawaited floating Promises and unguarded fetch calls without triggering on awaited ones", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-async-"));
+    tempDirs.push(ws);
+
+    fs.writeFileSync(
+      path.join(ws, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true } })
+    );
+    fs.writeFileSync(
+      path.join(ws, "handler.ts"),
+      [
+        "async function saveAudit(): Promise<void> {}",
+        "export async function runBad(): Promise<void> {",
+        "  saveAudit();",
+        "  await fetch('https://example.com/hook');",
+        "}",
+        "export async function runGood(): Promise<void> {",
+        "  await saveAudit();",
+        "  void saveAudit();",
+        "  await fetch('https://example.com/ok', { signal: AbortSignal.timeout(5000) });",
+        "}"
+      ].join("\n")
+    );
+
+    const findings = await auditAsyncLifecycles(ws, ["handler.ts"]);
+    const floating = findings.filter((f) => f.id === "ASYNC_FLOATING_PROMISE");
+    expect(floating).toHaveLength(1);
+    expect(floating[0]?.line).toBe(3);
+
+    const noTimeout = findings.filter((f) => f.id === "ASYNC_FETCH_NO_TIMEOUT");
+    // hasAbortInFile is true because runGood uses AbortSignal.timeout in the same file
+    expect(noTimeout).toHaveLength(0);
+
+    fs.writeFileSync(
+      path.join(ws, "unguarded.ts"),
+      "export async function ping() { return fetch('https://example.com'); }\n"
+    );
+    const unguardedFindings = await auditAsyncLifecycles(ws, ["unguarded.ts"]);
+    expect(unguardedFindings.map((f) => f.id)).toContain("ASYNC_FETCH_NO_TIMEOUT");
+  });
+});

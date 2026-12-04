@@ -9,6 +9,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { auditRequirementsAmbiguity } from "../core/ambiguity-auditor.js";
 import { auditClaims } from "../core/claim-auditor.js";
 import { loadConfig } from "../core/config.js";
 import { contradictDiff } from "../core/diff-contradictor.js";
@@ -163,7 +164,7 @@ function registerCoreAuditTools(server: McpServer): void {
 
   server.tool(
     "contradict_diff",
-    "Audit uncommitted, staged, branch diffs, or non-git workspaces for broken callers, swallowed errors, hollow tests, AST defects, circular dependencies, env contracts, secrets, and invariants.",
+    "Audit uncommitted, staged, branch diffs, or non-git workspaces for broken callers, swallowed errors, hollow tests, AST/async defects, OWASP/CWE security flaws, circular dependencies, env contracts, secrets, and invariants.",
     {
       workspaceRoot: z.string().describe("Absolute path to the workspace root."),
       staged: z.boolean().optional().describe("Only audit staged git changes."),
@@ -188,6 +189,15 @@ function registerCoreAuditTools(server: McpServer): void {
         findings: active
       });
     }
+  );
+
+  server.tool(
+    "contradict_audit_requirements",
+    "Audit a feature prompt, PRD, or implementation plan for underspecified requirements across 6 axes (auth/security, error/edge handling, performance/scale, persistence/schema, deployment/env, validation/testing) and generate clarifying questions.",
+    {
+      specText: z.string().describe("The prompt, feature specification, PRD, or plan markdown to audit for ambiguity.")
+    },
+    async ({ specText }) => jsonTextResult(auditRequirementsAmbiguity(specText))
   );
 }
 
@@ -326,7 +336,7 @@ function registerResearchAndVerifyTools(server: McpServer): void {
 }
 
 export function createContradictionMcpServer(): McpServer {
-  const server = new McpServer({ name: "contradiction-engine", version: "1.0.0" });
+  const server = new McpServer({ name: "contradiction-engine", version: "3.0.0" });
   registerDashboardAndFeedback(server);
   registerCoreAuditTools(server);
   registerResearchAndVerifyTools(server);

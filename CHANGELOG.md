@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0 — 2026-12-04
+
+### Added
+- **OWASP / CWE Security Auditor** (`src/core/security-cwe.ts`): Detects SQL string interpolation (`SEC_SQL_INTERPOLATION` / CWE-89), DOM XSS sinks (`SEC_XSS_SINK` / CWE-79), permissive `(true)` Row-Level Security policies (`SEC_PERMISSIVE_RLS` / CWE-284), disabled TLS verification (`SEC_TLS_DISABLED` / CWE-295), predictable `Math.random()` security tokens (`SEC_WEAK_RANDOM_TOKEN` / CWE-330), and wildcard CORS with credentials (`SEC_CORS_WILDCARD_CREDENTIALS` / CWE-942) across both `contradict_diff` and live `contradict lsp` diagnostics.
+- **Pre-Code Requirements Ambiguity Auditor** (`src/core/ambiguity-auditor.ts` + `contradict_audit_requirements` MCP tool + `skills/contradict-plan/SKILL.md` integration): Audits prompts, PRDs, and implementation plans across 6 risk axes before coding begins, generating concrete clarifying questions to counter automation bias and underspecified plans.
+- **Type-Checked Async Lifecycle Auditor** (`src/core/async-auditor.ts`): Uses the TypeScript Compiler API `TypeChecker` to flag unawaited/unhandled floating Promises (`ASYNC_FLOATING_PROMISE`) and unguarded `fetch()` calls missing `AbortSignal` timeouts (`ASYNC_FETCH_NO_TIMEOUT`).
+- **Complete Public Documentation**: Expanded `README.md` with empirical research foundations, architecture diagram, cross-IDE installation instructions, 10-tool MCP reference, CLI reference, and `.contradiction/invariants.yml` examples.
+
 ## 2.0.0 — 2026-12-04
 
 ### Added
