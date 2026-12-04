@@ -4,7 +4,10 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { auditRequirementsAmbiguity } from "../../src/core/ambiguity-auditor.js";
 import { auditAsyncLifecycles } from "../../src/core/async-auditor.js";
+import { auditClaims } from "../../src/core/claim-auditor.js";
+import { loadInvariants } from "../../src/core/invariants.js";
 import { inspectSecurityCwes } from "../../src/core/security-cwe.js";
+import { handleAntigravityHook } from "../../src/hooks/dispatch.js";
 
 const tempDirs: string[] = [];
 
@@ -109,5 +112,70 @@ describe("Contradiction v3.0.0 Perfection Modules", () => {
     );
     const unguardedFindings = await auditAsyncLifecycles(ws, ["unguarded.ts"]);
     expect(unguardedFindings.map((f) => f.id)).toContain("ASYNC_FETCH_NO_TIMEOUT");
+  });
+
+  it("auditClaims ignores .d.ts suffixes, npm link, Node builtins, and workspace basenames while flagging real gaps", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-claims-"));
+    tempDirs.push(ws);
+    fs.writeFileSync(path.join(ws, "package.json"), JSON.stringify({ name: "c-ws", scripts: { test: "vitest" } }));
+    fs.mkdirSync(path.join(ws, "src", "core"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "src", "core", "ast-engine.ts"), "export const x = 1;\n");
+
+    const clean = auditClaims(
+      ws,
+      "Inspect `.d.ts` types via `ast-engine.ts`, run `npm link`, and `import fs from \"fs\"`."
+    );
+    expect(clean.findings).toEqual([]);
+
+    const bad = auditClaims(ws, "Edit `does-not-exist.ts` and run `npm run missing-script`.");
+    const ids = bad.findings.map((f) => f.id);
+    expect(ids).toContain("CLAIM_MISSING_FILE");
+    expect(ids).toContain("CLAIM_MISSING_NPM_SCRIPT");
+  });
+
+  it("loadInvariants supports both invariants and rules keys in invariants.yml", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-inv-"));
+    tempDirs.push(ws);
+    fs.mkdirSync(path.join(ws, ".contradiction"), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, ".contradiction", "invariants.yml"),
+      "rules:\n  - id: CUSTOM_NO_EVAL\n    description: No eval\n    severity: HIGH\n    forbiddenRegex: eval\\\\(\n"
+    );
+
+    const rules = loadInvariants(ws);
+    expect(rules.some((r) => r.id === "CUSTOM_NO_EVAL")).toBe(true);
+  });
+
+  it("hooks dispatch gates CWE BLOCKERs on PreToolUse and recognizes node dist/cli.mjs verify", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-hook-cwe-"));
+    tempDirs.push(ws);
+    fs.writeFileSync(path.join(ws, "package.json"), JSON.stringify({ name: "h-ws", scripts: { test: "echo ok" } }));
+
+    const preBlocked = handleAntigravityHook("PreToolUse", {
+      conversationId: "cwe-hook-test",
+      cwd: ws,
+      toolCall: {
+        name: "write_file",
+        args: { Path: "src/db.ts", Content: "const q = `SELECT * FROM users WHERE id = ${id}`;" }
+      }
+    });
+    expect(preBlocked.decision).toBe("deny");
+
+    handleAntigravityHook("PostToolUse", {
+      conversationId: "cwe-hook-test",
+      cwd: ws,
+      toolCall: { name: "write_file", args: { Path: "src/app.ts" } }
+    });
+    handleAntigravityHook("PostToolUse", {
+      conversationId: "cwe-hook-test",
+      cwd: ws,
+      toolCall: { name: "run_command", args: { CommandLine: "node dist/cli.mjs verify" } }
+    });
+    const stopRes = handleAntigravityHook("Stop", {
+      conversationId: "cwe-hook-test",
+      cwd: ws,
+      terminationReason: "NO_TOOL_CALL"
+    });
+    expect(stopRes.decision).toBeUndefined();
   });
 });

@@ -1,7 +1,34 @@
 import * as fs from "node:fs";
+import { builtinModules } from "node:module";
 import * as path from "node:path";
 import { makeFingerprint, safeReadJson } from "./config.js";
 import type { ContradictionFinding } from "./types.js";
+
+const NODE_BUILTINS = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]));
+
+function collectWorkspaceBasenames(root: string, maxFiles = 1500): Set<string> {
+  const basenames = new Set<string>();
+  const skip = new Set(["node_modules", ".git", "dist", "coverage", ".next", "target", ".venv", "venv"]);
+  const stack = [root];
+  while (stack.length > 0 && basenames.size < maxFiles) {
+    const dir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (skip.has(entry.name)) continue;
+      if (entry.isDirectory()) {
+        stack.push(path.join(dir, entry.name));
+      } else if (entry.isFile()) {
+        basenames.add(entry.name);
+      }
+    }
+  }
+  return basenames;
+}
 
 function getManifestDeclaredPackages(workspaceRoot: string): Set<string> {
   const declared = new Set<string>();
@@ -64,8 +91,10 @@ function auditFilePathClaims(
   findings: ContradictionFinding[],
   verifiedClaims: string[]
 ): void {
-  const fileTokenRe = /`([A-Za-z0-9_./-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|json|ya?ml|md|toml))(?::(\d+))?`/g;
+  const fileTokenRe =
+    /`((?:\.[A-Za-z0-9_-]{2,}|[A-Za-z0-9_-])[A-Za-z0-9_./-]*\.(?:[cm]?[jt]sx?|py|go|rs|java|json|ya?ml|md|toml))(?::(\d+))?`/g;
   const checkedPaths = new Set<string>();
+  const workspaceBasenames = collectWorkspaceBasenames(root);
   for (const m of claimText.matchAll(fileTokenRe)) {
     const rel = m[1];
     const claimedLine = m[2] ? Number(m[2]) : undefined;
@@ -74,6 +103,10 @@ function auditFilePathClaims(
 
     const abs = path.resolve(root, rel);
     if (!fs.existsSync(abs)) {
+      if (!rel.includes("/") && claimedLine === undefined && workspaceBasenames.has(rel)) {
+        verifiedClaims.push(`file-basename:${rel}`);
+        continue;
+      }
       findings.push({
         id: "CLAIM_MISSING_FILE",
         fingerprint: makeFingerprint(["CLAIM_MISSING_FILE", rel]),
@@ -119,7 +152,35 @@ function auditScriptClaims(
   if (!fs.existsSync(path.join(root, "package.json"))) return;
   const scripts = getPackageJsonScripts(root);
   const scriptRe = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([a-zA-Z0-9:_-]+)\b/g;
-  const builtinCmds = new Set(["install", "i", "add", "remove", "test", "ci", "init", "exec", "dlx", "x", "run"]);
+  const builtinCmds = new Set([
+    "install",
+    "i",
+    "add",
+    "remove",
+    "uninstall",
+    "link",
+    "unlink",
+    "pack",
+    "publish",
+    "update",
+    "audit",
+    "view",
+    "version",
+    "login",
+    "whoami",
+    "cache",
+    "ls",
+    "config",
+    "outdated",
+    "prune",
+    "test",
+    "ci",
+    "init",
+    "exec",
+    "dlx",
+    "x",
+    "run"
+  ]);
 
   for (const m of claimText.matchAll(scriptRe)) {
     const scriptName = m[1];
@@ -193,8 +254,9 @@ function auditSymbolAndPackageClaims(
   const importClaimRe = /(?:from|import)\s+["']([@a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)?)["']/g;
   for (const m of claimText.matchAll(importClaimRe)) {
     const mod = m[1];
-    if (!mod || mod.startsWith(".") || mod.startsWith("node:")) continue;
+    if (!mod || mod.startsWith(".") || mod.startsWith("node:") || NODE_BUILTINS.has(mod)) continue;
     const pkgName = mod.startsWith("@") ? mod.split("/").slice(0, 2).join("/") : mod.split("/")[0]!;
+    if (NODE_BUILTINS.has(pkgName)) continue;
     if (declaredPackages.size > 0 && !declaredPackages.has(pkgName)) {
       findings.push({
         id: "CLAIM_UNDECLARED_PACKAGE",

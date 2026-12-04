@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import yaml from "js-yaml";
 import { makeFingerprint, toPosixRel } from "./config.js";
+import { loadTsWorkspaceProgram } from "./ts-program.js";
 import type { ContradictionFinding } from "./types.js";
 
 function loadDeclaredLayers(workspaceRoot: string): string[] {
@@ -86,26 +87,14 @@ export async function analyzeArchitectureGraph(
   workspaceRoot: string
 ): Promise<ContradictionFinding[]> {
   const root = path.resolve(workspaceRoot);
-  const tsconfigPath = path.join(root, "tsconfig.json");
-  if (!fs.existsSync(tsconfigPath)) return [];
+  const bundle = await loadTsWorkspaceProgram(root, [], true);
+  if (!bundle) return [];
 
-  let ts: typeof import("typescript");
-  try {
-    ts = await import("typescript");
-  } catch {
-    return [];
-  }
-
+  const { ts, program, checker } = bundle;
   const findings: ContradictionFinding[] = [];
   const layers = loadDeclaredLayers(root);
 
   try {
-    const readRes = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-    if (readRes.error) return [];
-    const parsed = ts.parseJsonConfigFileContent(readRes.config, ts.sys, root);
-    const program = ts.createProgram(parsed.fileNames, parsed.options);
-    const checker = program.getTypeChecker();
-
     const graph = new Map<string, Set<string>>();
     const sourceFiles = program
       .getSourceFiles()

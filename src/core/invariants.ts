@@ -43,10 +43,12 @@ export function loadInvariants(workspaceRoot: string): InvariantRule[] {
 
   try {
     const parsed = yaml.load(fs.readFileSync(filePath, "utf8")) as
-      | { invariants?: InvariantRule[] }
+      | { invariants?: InvariantRule[]; rules?: InvariantRule[] }
       | InvariantRule[]
       | null;
-    const custom = Array.isArray(parsed) ? parsed : (parsed?.invariants ?? []);
+    const custom = Array.isArray(parsed)
+      ? parsed
+      : (parsed?.invariants ?? parsed?.rules ?? []);
     return [...DEFAULT_INVARIANTS, ...custom.filter((r) => Boolean(r?.id))];
   } catch {
     return [...DEFAULT_INVARIANTS];
@@ -136,8 +138,9 @@ export function evaluateInvariantsOnFile(
     }
 
     if (rule.forbiddenImport) {
+      const escapedImport = rule.forbiddenImport.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const importRe = new RegExp(
-        `(?:from\\s+["']${rule.forbiddenImport}|require\\(["']${rule.forbiddenImport}|import\\s+${rule.forbiddenImport})`
+        `(?:from\\s+["']${escapedImport}|require\\(["']${escapedImport}|import\\s+${escapedImport})`
       );
       for (let i = 0; i < lines.length; i++) {
         if (importRe.test(lines[i] ?? "")) {

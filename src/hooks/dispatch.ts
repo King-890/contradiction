@@ -17,6 +17,7 @@ import {
   scanInstructionContent,
   scanWorkspaceRuleSecurity
 } from "../core/rule-security.js";
+import { inspectSecurityCwes } from "../core/security-cwe.js";
 import { applyTelemetryFilters, recordRuleTriggers } from "../core/telemetry.js";
 import { inspectTestIntegrity } from "../core/test-integrity.js";
 import type { ContradictionConfig, ContradictionFinding, SessionLedger } from "../core/types.js";
@@ -69,7 +70,7 @@ function isDangerousCommand(cmd: string): string | null {
 }
 
 function isVerificationCommand(cmd: string): boolean {
-  return /\b(?:vitest|jest|pytest|mocha|ava|cargo\s+(?:test|check|clippy)|go\s+(?:test|vet)|tsc\b|eslint\b|ruff\b|mypy\b|npm\s+(?:test|run\s+(?:test|typecheck|type-check|lint|build))|pnpm\s+(?:test|typecheck|lint|build)|contradict\s+(?:verify|audit|mutate))\b/.test(
+  return /\b(?:vitest|jest|pytest|mocha|ava|cargo\s+(?:test|check|clippy)|go\s+(?:test|vet)|tsc\b|eslint\b|ruff\b|mypy\b|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|typecheck|type-check|lint|build))|contradict\s+(?:verify|audit|mutate)|cli\.mjs\s+(?:verify|audit|mutate))\b/.test(
     cmd
   );
 }
@@ -156,9 +157,10 @@ function handlePreToolUse(
   if (filePath && textChunks.length > 0) {
     const rel = toPosixRel(workspaceRoot, filePath);
     const joined = textChunks.join("\n");
-    const findings: ContradictionFinding[] = isRuleOrSettingsFile(rel)
-      ? scanInstructionContent(joined, rel)
-      : [];
+    const findings: ContradictionFinding[] = [
+      ...(isRuleOrSettingsFile(rel) ? scanInstructionContent(joined, rel) : []),
+      ...inspectSecurityCwes(rel, joined)
+    ];
 
     if (
       /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/.test(joined) ||
@@ -219,6 +221,7 @@ function handlePostToolUse(
     const rawFindings: ContradictionFinding[] = [
       ...evaluateInvariantsOnFile(workspaceRoot, abs, loadInvariants(workspaceRoot)),
       ...inspectFileFastPatterns(rel, lines, content),
+      ...inspectSecurityCwes(rel, content, lines),
       ...inspectTestIntegrity({ relPath: rel, content })
     ];
     if (isRuleOrSettingsFile(rel)) {

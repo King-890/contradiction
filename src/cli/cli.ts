@@ -206,12 +206,25 @@ async function runAudit(args: string[], cwd: string): Promise<void> {
   if (meetsFailThreshold(active, failOn)) process.exitCode = 1;
 }
 
+function extractPositionalArgs(args: string[], valueFlags: Set<string>): string[] {
+  const out: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (valueFlags.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith("-")) out.push(arg);
+  }
+  return out;
+}
+
 function runMutate(args: string[], cwd: string): void {
   const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
   const profile = profileProject(root);
   const testCommand = getFlagValue(args, "--test-cmd") ?? profile.verifyCommands.test;
   const maxMutants = Number(getFlagValue(args, "--max") ?? "5");
-  const files = args.slice(1).filter((a) => !a.startsWith("-"));
+  const files = extractPositionalArgs(args, new Set(["--dir", "--test-cmd", "--max"]));
   if (!testCommand) {
     console.error("No test command detected. Pass --test-cmd \"...\".");
     process.exitCode = 1;

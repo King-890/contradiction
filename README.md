@@ -157,7 +157,7 @@ contradict init
 Enforce team-specific architectural boundaries and forbidden patterns automatically on every diff and LSP save:
 
 ```yaml
-rules:
+invariants:
   - id: NO_RAW_EVAL
     description: "Disallow eval() or new Function() in runtime source files"
     severity: BLOCKER
@@ -180,7 +180,7 @@ rules:
 | **Antigravity IDE** | Native plugin (`plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`, `agents/`, `skills/`) |
 | **Claude Code** | `.claude-plugin/plugin.json` + `.mcp.json` + `PreToolUse` / `PostToolUse` / `Stop` hooks |
 | **Cursor** | Global & repo-level `.cursor/rules/` + `.cursor/mcp.json` |
-| **VS Code / Copilot** | `.github/copilot-instructions.md` + `.vscode/mcp.json` + `.vscode/tasks.json` + SARIF diagnostics |
+| **VS Code / Copilot** | `.github/copilot-instructions.md` + `.vscode/mcp.json` + SARIF diagnostics |
 | **OpenAI Codex CLI & Windsurf** | Global & repo instructions + MCP configuration |
 | **Neovim / Zed / Any LSP Editor** | `contradict lsp --stdio` (`dist/lsp-server.mjs`) |
 | **Git & CI/CD** | Managed `pre-commit` / `pre-push` hooks + GitHub Actions workflow uploading `.contradiction/diagnostics.sarif` |

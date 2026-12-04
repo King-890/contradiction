@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeFingerprint, toPosixRel } from "./config.js";
 import { isTestFile } from "./test-integrity.js";
+import { loadTsWorkspaceProgram } from "./ts-program.js";
 import type { ContradictionFinding } from "./types.js";
 
 function isPromiseLikeType(
@@ -79,40 +80,14 @@ export async function auditAsyncLifecycles(
     .filter((abs) => /\.[cm]?[jt]sx?$/.test(abs) && fs.existsSync(abs) && !isTestFile(toPosixRel(root, abs)));
 
   if (tsTargets.length === 0) return [];
+  const bundle = await loadTsWorkspaceProgram(root, tsTargets, false);
+  if (!bundle) return [];
 
-  let ts: typeof import("typescript");
-  try {
-    ts = await import("typescript");
-  } catch {
-    return [];
-  }
-
-  const tsconfigPath = path.join(root, "tsconfig.json");
-  let compilerOptions: import("typescript").CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    allowJs: true,
-    skipLibCheck: true
-  };
-  let programFiles = tsTargets;
-
-  if (fs.existsSync(tsconfigPath)) {
-    const readRes = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-    if (!readRes.error) {
-      const parsed = ts.parseJsonConfigFileContent(readRes.config, ts.sys, root);
-      compilerOptions = parsed.options;
-      programFiles = Array.from(new Set([...parsed.fileNames, ...tsTargets]));
-    }
-  }
-
+  const { ts, program, checker } = bundle;
   const findings: ContradictionFinding[] = [];
   const targetSet = new Set(tsTargets.map((t) => path.normalize(t).toLowerCase()));
 
   try {
-    const program = ts.createProgram(programFiles, compilerOptions);
-    const checker = program.getTypeChecker();
-
     for (const sf of program.getSourceFiles()) {
       if (sf.isDeclarationFile || sf.fileName.includes("node_modules")) continue;
       if (!targetSet.has(path.normalize(sf.fileName).toLowerCase())) continue;
