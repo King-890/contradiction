@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.2 — 2026-12-05
+
+### Fixed
+- **Direct `npx contradiction` Execution** (`package.json`): Added `"contradiction": "dist/cli.mjs"` to `"bin"` alongside `"contradict"` and `"contradiction-mcp"` so `npx contradiction <cmd>` resolves the CLI directly without `could not determine executable to run`.
+- **Clean AST Modularity** (`src/core/ast-engine.ts`): Extracted `inspectAstNode` helper to resolve `AST_MONOLITH_FUNCTION` on `analyzeFileWithTreeSitter` (0 findings across the entire repo).
+
 ## 3.2.1 — 2026-12-05
 
 ### Fixed & Improved

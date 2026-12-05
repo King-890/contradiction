@@ -338,7 +338,7 @@ function registerResearchAndVerifyTools(server: McpServer): void {
 }
 
 export function createContradictionMcpServer(): McpServer {
-  const server = new McpServer({ name: "contradiction-engine", version: "3.2.1" });
+  const server = new McpServer({ name: "contradiction-engine", version: "3.2.2" });
   registerDashboardAndFeedback(server);
   registerCoreAuditTools(server);
   registerResearchAndVerifyTools(server);

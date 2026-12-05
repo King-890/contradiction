@@ -114,6 +114,119 @@ const FUNCTION_NODES = new Set([
   "function_item"
 ]);
 
+function inspectAstNode(
+  node: SyntaxNode,
+  controlDepth: number,
+  relPath: string,
+  ext: string,
+  findings: ContradictionFinding[]
+): void {
+  const nextDepth = CONTROL_NODES.has(node.type) ? controlDepth + 1 : controlDepth;
+
+  if (node.type === "catch_clause") {
+    const body = node.namedChildren.find((c) => c.type === "statement_block");
+    if (body && body.namedChildren.length === 0) {
+      const line = node.startPosition.row + 1;
+      findings.push({
+        id: "AST_EMPTY_CATCH",
+        fingerprint: makeFingerprint(["AST_EMPTY_CATCH", relPath, line]),
+        verdict: "PATCH_WRONG_LAYER",
+        tier: "TIER1_SOUND",
+        severity: "HIGH",
+        claim: `Catch block in '${relPath}' handles or propagates errors`,
+        evidence: `${relPath}:${line} has an AST-empty catch block.`,
+        file: relPath,
+        line,
+        suggestedFix: { description: "Handle, log, or rethrow the caught exception." }
+      });
+    }
+  }
+
+  if (node.type === "except_clause") {
+    const block = node.namedChildren.find((c) => c.type === "block");
+    const stmts = block?.namedChildren ?? [];
+    const isEmptyPassOrEllipsis =
+      stmts.length === 1 &&
+      (stmts[0]?.type === "pass_statement" ||
+        (stmts[0]?.type === "expression_statement" &&
+          stmts[0]?.namedChildren[0]?.type === "ellipsis"));
+    if (isEmptyPassOrEllipsis) {
+      const line = node.startPosition.row + 1;
+      findings.push({
+        id: "AST_EMPTY_EXCEPT_PASS",
+        fingerprint: makeFingerprint(["AST_EMPTY_EXCEPT_PASS", relPath, line]),
+        verdict: "PATCH_WRONG_LAYER",
+        tier: "TIER1_SOUND",
+        severity: "HIGH",
+        claim: `Python except block in '${relPath}' handles or propagates errors`,
+        evidence: `${relPath}:${line} swallows exceptions with an empty except pass/... stub.`,
+        file: relPath,
+        line,
+        suggestedFix: { description: "Handle or re-raise the exception instead of ignoring it with pass." }
+      });
+    }
+  }
+
+  if (ext === ".go" && node.type === "if_statement") {
+    const block = node.namedChildren.find((c) => c.type === "block");
+    const stmts = block?.namedChildren ?? [];
+    if (stmts.length === 0 && /\berr\b/.test(node.text.split("{")[0] ?? "")) {
+      const line = node.startPosition.row + 1;
+      findings.push({
+        id: "AST_EMPTY_CATCH",
+        fingerprint: makeFingerprint(["AST_EMPTY_CATCH", relPath, line]),
+        verdict: "PATCH_WRONG_LAYER",
+        tier: "TIER1_SOUND",
+        severity: "HIGH",
+        claim: `Go error branch in '${relPath}' handles or returns non-nil errors`,
+        evidence: `${relPath}:${line} checks 'err' with an empty if block, silently ignoring errors.`,
+        file: relPath,
+        line,
+        suggestedFix: { description: "Return or log the error explicitly inside the if err != nil branch." }
+      });
+    }
+  }
+
+  if (CONTROL_NODES.has(node.type) && nextDepth > 6) {
+    const line = node.startPosition.row + 1;
+    findings.push({
+      id: "AST_DEEP_CONTROL_NESTING",
+      fingerprint: makeFingerprint(["AST_DEEP_CONTROL_NESTING", relPath, line]),
+      verdict: "CONTRADICTED_BY_EVIDENCE",
+      tier: "TIER2_HEURISTIC",
+      severity: "MEDIUM",
+      claim: `Control flow in '${relPath}' remains shallow (<= 6 nested branches)`,
+      evidence: `${relPath}:${line} (${node.type}) reaches AST control-flow depth ${nextDepth}.`,
+      file: relPath,
+      line,
+      suggestedFix: { description: "Refactor deeply nested logic into early returns or helper functions." }
+    });
+  }
+
+  if (FUNCTION_NODES.has(node.type)) {
+    const span = node.endPosition.row - node.startPosition.row + 1;
+    if (span > 140) {
+      const line = node.startPosition.row + 1;
+      findings.push({
+        id: "AST_MONOLITH_FUNCTION",
+        fingerprint: makeFingerprint(["AST_MONOLITH_FUNCTION", relPath, line]),
+        verdict: "CONTRADICTED_BY_EVIDENCE",
+        tier: "TIER2_HEURISTIC",
+        severity: "MEDIUM",
+        claim: `Functions in '${relPath}' remain focused and modular (<= 140 lines)`,
+        evidence: `${relPath}:${line} spans ${span} lines.`,
+        file: relPath,
+        line,
+        suggestedFix: { description: "Split large function into single-purpose helpers." }
+      });
+    }
+  }
+
+  for (const child of node.namedChildren) {
+    inspectAstNode(child, nextDepth, relPath, ext, findings);
+  }
+}
+
 export async function analyzeFileWithTreeSitter(
   relPath: string,
   content: string
@@ -130,128 +243,7 @@ export async function analyzeFileWithTreeSitter(
     parser = new loaded.Parser();
     parser.setLanguage(loaded.lang);
     const tree = parser.parse(content);
-
-    const visit = (node: SyntaxNode, controlDepth: number): void => {
-      const nextDepth = CONTROL_NODES.has(node.type) ? controlDepth + 1 : controlDepth;
-
-      // 1. AST-verified empty catch / except: pass across JS, TS, Python
-      if (node.type === "catch_clause") {
-        const body = node.namedChildren.find((c) => c.type === "statement_block");
-        if (body && body.namedChildren.length === 0) {
-          const line = node.startPosition.row + 1;
-          findings.push({
-            id: "AST_EMPTY_CATCH",
-            fingerprint: makeFingerprint(["AST_EMPTY_CATCH", relPath, line]),
-            verdict: "PATCH_WRONG_LAYER",
-            tier: "TIER1_SOUND",
-            severity: "HIGH",
-            claim: `Catch block in '${relPath}' handles or propagates errors`,
-            evidence: `${relPath}:${line} has an AST-empty catch block.`,
-            file: relPath,
-            line,
-            suggestedFix: {
-              description: "Handle, log, or rethrow the caught exception."
-            }
-          });
-        }
-      }
-
-      if (node.type === "except_clause") {
-        const block = node.namedChildren.find((c) => c.type === "block");
-        const stmts = block?.namedChildren ?? [];
-        const isEmptyPassOrEllipsis =
-          stmts.length === 1 &&
-          (stmts[0]?.type === "pass_statement" ||
-            (stmts[0]?.type === "expression_statement" &&
-              stmts[0]?.namedChildren[0]?.type === "ellipsis"));
-        if (isEmptyPassOrEllipsis) {
-          const line = node.startPosition.row + 1;
-          findings.push({
-            id: "AST_EMPTY_EXCEPT_PASS",
-            fingerprint: makeFingerprint(["AST_EMPTY_EXCEPT_PASS", relPath, line]),
-            verdict: "PATCH_WRONG_LAYER",
-            tier: "TIER1_SOUND",
-            severity: "HIGH",
-            claim: `Python except block in '${relPath}' handles or propagates errors`,
-            evidence: `${relPath}:${line} swallows exceptions with an empty except pass/... stub.`,
-            file: relPath,
-            line,
-            suggestedFix: {
-              description: "Handle or re-raise the exception instead of ignoring it with pass."
-            }
-          });
-        }
-      }
-
-      if (ext === ".go" && node.type === "if_statement") {
-        const block = node.namedChildren.find((c) => c.type === "block");
-        const stmts = block?.namedChildren ?? [];
-        if (stmts.length === 0 && /\berr\b/.test(node.text.split("{")[0] ?? "")) {
-          const line = node.startPosition.row + 1;
-          findings.push({
-            id: "AST_EMPTY_CATCH",
-            fingerprint: makeFingerprint(["AST_EMPTY_CATCH", relPath, line]),
-            verdict: "PATCH_WRONG_LAYER",
-            tier: "TIER1_SOUND",
-            severity: "HIGH",
-            claim: `Go error branch in '${relPath}' handles or returns non-nil errors`,
-            evidence: `${relPath}:${line} checks 'err' with an empty if block, silently ignoring errors.`,
-            file: relPath,
-            line,
-            suggestedFix: {
-              description: "Return or log the error explicitly inside the if err != nil branch."
-            }
-          });
-        }
-      }
-
-      // 2. AST-verified deep control-flow nesting across JS, TS, Python, Go, Rust
-      if (CONTROL_NODES.has(node.type) && nextDepth > 6) {
-        const line = node.startPosition.row + 1;
-        findings.push({
-          id: "AST_DEEP_CONTROL_NESTING",
-          fingerprint: makeFingerprint(["AST_DEEP_CONTROL_NESTING", relPath, line]),
-          verdict: "CONTRADICTED_BY_EVIDENCE",
-          tier: "TIER2_HEURISTIC",
-          severity: "MEDIUM",
-          claim: `Control flow in '${relPath}' remains shallow (<= 6 nested branches)`,
-          evidence: `${relPath}:${line} (${node.type}) reaches AST control-flow depth ${nextDepth}.`,
-          file: relPath,
-          line,
-          suggestedFix: {
-            description: "Refactor deeply nested logic into early returns or helper functions."
-          }
-        });
-      }
-
-      // 3. Long monolithic functions (> 140 lines)
-      if (FUNCTION_NODES.has(node.type)) {
-        const span = node.endPosition.row - node.startPosition.row + 1;
-        if (span > 140) {
-          const line = node.startPosition.row + 1;
-          findings.push({
-            id: "AST_MONOLITH_FUNCTION",
-            fingerprint: makeFingerprint(["AST_MONOLITH_FUNCTION", relPath, line]),
-            verdict: "CONTRADICTED_BY_EVIDENCE",
-            tier: "TIER2_HEURISTIC",
-            severity: "MEDIUM",
-            claim: `Functions in '${relPath}' remain focused and modular (<= 140 lines)`,
-            evidence: `${relPath}:${line} spans ${span} lines.`,
-            file: relPath,
-            line,
-            suggestedFix: {
-              description: "Split large function into single-purpose helpers."
-            }
-          });
-        }
-      }
-
-      for (const child of node.namedChildren) {
-        visit(child, nextDepth);
-      }
-    };
-
-    visit(tree.rootNode, 0);
+    inspectAstNode(tree.rootNode, 0, relPath, ext, findings);
     tree.delete();
   } catch {
     return [];

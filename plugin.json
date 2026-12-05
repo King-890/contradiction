@@ -1,7 +1,7 @@
 {
   "name": "contradiction",
   "displayName": "Contradiction",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "description": "Research-hardened adversarial verification, deep-research grounding, multi-language AST/LSP diagnostics, and lifecycle gating for AI agents, IDEs, and Git workflows.",
   "logo": "assets/logo.svg",
   "author": {
