@@ -8,6 +8,7 @@ const tempDirs: string[] = [];
 const repoRoot = path.resolve(__dirname, "..", "..");
 const agyDispatch = path.join(repoRoot, "dist", "hooks-dispatch.mjs");
 const claudeDispatch = path.join(repoRoot, "dist", "claude-dispatch.mjs");
+const cursorDispatch = path.join(repoRoot, "dist", "cursor-dispatch.mjs");
 
 function makeTempDir(prefix = "contradiction-hook-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -173,5 +174,43 @@ describe("Antigravity & Claude Lifecycle Hooks", () => {
       exitCode = (err as { status?: number }).status ?? 1;
     }
     expect(exitCode).toBe(2);
+  });
+
+  it("blocks Antigravity multi_replace_file_content ReplacementChunks secrets and Cursor beforeShellExecution", () => {
+    const ws = makeTempDir();
+    const syntheticToken = ["ghp", "1234567890abcdef1234567890abcdef"].join("_");
+    const preMulti = runHook(
+      agyDispatch,
+      "PreToolUse",
+      {
+        conversationId: "conv-multi",
+        workspacePaths: [ws],
+        toolCall: {
+          name: "multi_replace_file_content",
+          args: {
+            TargetFile: "src/config.ts",
+            ReplacementChunks: [{ ReplacementContent: `const k = '${syntheticToken}';` }]
+          }
+        }
+      },
+      makeTempDir()
+    );
+    expect(preMulti.decision).toBe("deny");
+
+    let cursorExit = 0;
+    let cursorStdout = "";
+    try {
+      cursorStdout = execFileSync("node", [cursorDispatch, "beforeShellExecution"], {
+        input: JSON.stringify({ conversation_id: "cur-1", cwd: ws, command: "rm -rf /" }),
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } catch (err) {
+      const e = err as { status?: number; stdout?: string };
+      cursorExit = e.status ?? 1;
+      cursorStdout = String(e.stdout ?? "");
+    }
+    expect(cursorExit).toBe(2);
+    expect(JSON.parse(cursorStdout).permission).toBe("deny");
   });
 });

@@ -5,7 +5,7 @@ import { analyzeArchitectureGraph } from "./architecture-graph.js";
 import { analyzeFileWithTreeSitter } from "./ast-engine.js";
 import { auditAsyncLifecycles } from "./async-auditor.js";
 import { inspectRouteIntegrity } from "./build-auditor.js";
-import { loadConfig, makeFingerprint, toPosixRel } from "./config.js";
+import { loadConfig, makeFingerprint, matchesGlob, toPosixRel } from "./config.js";
 import { auditEnvContracts } from "./contract-auditor.js";
 import { inspectStructuralErosion } from "./erosion-meter.js";
 import { evaluateInvariantsOnFile, loadInvariants } from "./invariants.js";
@@ -329,6 +329,12 @@ function extractTsFunctionRequiredCounts(
   sf.forEachChild((node) => {
     if (ts.isFunctionDeclaration(node) && node.name) {
       counts.set(node.name.text, countReq(node.parameters));
+    } else if (ts.isClassDeclaration(node)) {
+      for (const member of node.members) {
+        if (ts.isMethodDeclaration(member) && ts.isIdentifier(member.name)) {
+          counts.set(member.name.text, countReq(member.parameters));
+        }
+      }
     } else if (ts.isVariableStatement(node)) {
       for (const decl of node.declarationList.declarations) {
         if (
@@ -524,7 +530,7 @@ export async function contradictDiff(
   const changedRelPaths: string[] = [];
 
   for (const pf of parsedFiles) {
-    if (config.ignorePaths.some((pat) => pat.startsWith(pf.relPath.split("/")[0] + "/"))) continue;
+    if (matchesGlob(pf.relPath, config.ignorePaths)) continue;
     changedRelPaths.push(pf.relPath);
     const abs = path.resolve(root, pf.relPath);
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;

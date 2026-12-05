@@ -86,6 +86,16 @@ describe("Contradiction Universal MCP Server", () => {
         }
       });
       expect(JSON.stringify(invRes)).toContain("INV_TEST");
+
+      const invRmRes = await client.callTool({
+        name: "contradict_manage_invariants",
+        arguments: { workspaceRoot: ws, action: "remove", ruleId: "INV_TEST" }
+      });
+      const rmPayload = JSON.parse(
+        ((invRmRes.content as Array<{ text?: string }>)?.[0]?.text ?? "{}")
+      ) as { removed?: boolean; ruleId?: string };
+      expect(rmPayload.removed).toBe(true);
+      expect(rmPayload.ruleId).toBe("INV_TEST");
     } finally {
       await client.close();
     }

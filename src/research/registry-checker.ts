@@ -15,16 +15,18 @@ export interface PackageCheckResult {
 }
 
 const POPULAR_NPM = [
-  "lodash", "express", "axios", "react", "react-dom", "next", "typescript", "zod",
-  "vitest", "jest", "esbuild", "vite", "tailwindcss", "prisma", "drizzle-orm",
-  "chalk", "commander", "dotenv", "uuid", "dayjs", "date-fns", "rxjs", "fastify",
-  "@modelcontextprotocol/sdk", "js-yaml", "playwright", "eslint", "prettier"
+  "lodash", "express", "axios", "react", "react-dom", "next", "next-auth", "typescript", "zod",
+  "vitest", "jest", "esbuild", "vite", "tailwindcss", "prisma", "drizzle-orm", "hono", "koa",
+  "chalk", "commander", "dotenv", "uuid", "dayjs", "date-fns", "rxjs", "fastify", "openai",
+  "@anthropic-ai/sdk", "@supabase/supabase-js", "@modelcontextprotocol/sdk", "js-yaml",
+  "playwright", "eslint", "prettier"
 ];
 
 const POPULAR_PYPI = [
-  "requests", "fastapi", "uvicorn", "pydantic", "numpy", "pandas", "pytest",
-  "flask", "django", "sqlalchemy", "httpx", "aiohttp", "beautifulsoup4", "scipy",
-  "scikit-learn", "torch", "transformers", "python-dotenv", "pyyaml", "ruff", "mypy"
+  "requests", "fastapi", "uvicorn", "pydantic", "pydantic-settings", "numpy", "pandas", "pytest",
+  "pytest-asyncio", "flask", "django", "sqlalchemy", "httpx", "aiohttp", "beautifulsoup4",
+  "scipy", "scikit-learn", "torch", "transformers", "python-dotenv", "pyyaml", "ruff", "mypy",
+  "boto3", "openai", "anthropic"
 ];
 
 const POPULAR_CARGO = [
@@ -95,42 +97,57 @@ export function findTyposquatCandidate(name: string, ecosystem: Ecosystem): stri
 
 export function parseInstallCommand(commandLine: string): Array<{ ecosystem: Ecosystem; name: string }> {
   const results: Array<{ ecosystem: Ecosystem; name: string }> = [];
-
-  const npmMatch = /\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\s+([^\n;&|]+)/.exec(commandLine);
-  if (npmMatch?.[1]) {
-    for (const tok of npmMatch[1].trim().split(/\s+/)) {
-      if (!tok || tok.startsWith("-") || tok.startsWith(".") || tok.startsWith("/")) continue;
-      const pkg = tok.startsWith("@")
-        ? tok.replace(/^(@[^/]+\/[^@]+).*$/, "$1")
-        : tok.replace(/^([^@]+).*$/, "$1");
-      if (pkg) results.push({ ecosystem: "npm", name: pkg });
+  const seen = new Set<string>();
+  const pushPkg = (ecosystem: Ecosystem, name: string): void => {
+    if (!name) return;
+    const key = `${ecosystem}:${name}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push({ ecosystem, name });
     }
-  }
+  };
 
-  const pyMatch = /\b(?:pip3?|uv\s+(?:pip\s+install|add))\s+(?:install\s+)?([^\n;&|]+)/.exec(commandLine);
-  if (pyMatch?.[1]) {
-    for (const tok of pyMatch[1].trim().split(/\s+/)) {
-      if (!tok || tok.startsWith("-") || tok === "install" || tok.endsWith(".txt")) continue;
-      const pkg = tok.replace(/[<>=!~\[].*$/, "");
-      if (pkg) results.push({ ecosystem: "pypi", name: pkg });
+  for (const seg of commandLine.split(/(?:&&|\|\||;|\r?\n)+/)) {
+    const segment = seg.trim();
+    if (!segment) continue;
+
+    const npmMatch = /\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add)\s+(.+)$/.exec(segment);
+    if (npmMatch?.[1]) {
+      for (const tok of npmMatch[1].trim().split(/\s+/)) {
+        if (!tok || tok.startsWith("-") || tok.startsWith(".") || tok.startsWith("/")) continue;
+        const pkg = tok.startsWith("@")
+          ? tok.replace(/^(@[^/]+\/[^@]+).*$/, "$1")
+          : tok.replace(/^([^@]+).*$/, "$1");
+        pushPkg("npm", pkg);
+      }
+      continue;
     }
-  }
 
-  const cargoMatch = /\bcargo\s+add\s+([^\n;&|]+)/.exec(commandLine);
-  if (cargoMatch?.[1]) {
-    for (const tok of cargoMatch[1].trim().split(/\s+/)) {
-      if (!tok || tok.startsWith("-")) continue;
-      const pkg = tok.replace(/@.*$/, "");
-      if (pkg) results.push({ ecosystem: "cargo", name: pkg });
+    const pyMatch = /\b(?:pip3?|pipx|poetry|uv\s+(?:pip|add))\s+(?:install|add)?\s*(.+)$/.exec(segment);
+    if (pyMatch?.[1]) {
+      for (const tok of pyMatch[1].trim().split(/\s+/)) {
+        if (!tok || tok.startsWith("-") || tok === "install" || tok === "add" || tok.endsWith(".txt")) continue;
+        const pkg = tok.replace(/[<>=!~\[].*$/, "");
+        pushPkg("pypi", pkg);
+      }
+      continue;
     }
-  }
 
-  const goMatch = /\bgo\s+get\s+([^\n;&|]+)/.exec(commandLine);
-  if (goMatch?.[1]) {
-    for (const tok of goMatch[1].trim().split(/\s+/)) {
-      if (!tok || tok.startsWith("-")) continue;
-      const pkg = tok.replace(/@.*$/, "");
-      if (pkg) results.push({ ecosystem: "go", name: pkg });
+    const cargoMatch = /\bcargo\s+add\s+(.+)$/.exec(segment);
+    if (cargoMatch?.[1]) {
+      for (const tok of cargoMatch[1].trim().split(/\s+/)) {
+        if (!tok || tok.startsWith("-")) continue;
+        pushPkg("cargo", tok.replace(/@.*$/, ""));
+      }
+      continue;
+    }
+
+    const goMatch = /\bgo\s+get\s+(.+)$/.exec(segment);
+    if (goMatch?.[1]) {
+      for (const tok of goMatch[1].trim().split(/\s+/)) {
+        if (!tok || tok.startsWith("-")) continue;
+        pushPkg("go", tok.replace(/@.*$/, ""));
+      }
     }
   }
 

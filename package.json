@@ -1,6 +1,7 @@
 {
   "name": "contradiction",
-  "version": "3.2.2",
+  "version": "3.3.0",
+  "mcpName": "io.github.King-890/contradiction",
   "description": "Research-hardened adversarial verification, deep-research grounding, AST/LSP/build diagnostics, and lifecycle gating plugin for AI agents, IDEs, Git hooks, and CI.",
   "type": "module",
   "main": "./dist/index.mjs",
@@ -22,6 +23,7 @@
     "plugin.json",
     "mcp_config.json",
     "hooks.json",
+    "hooks",
     "server.json",
     "assets",
     "rules",

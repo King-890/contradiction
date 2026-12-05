@@ -34,6 +34,7 @@ import { auditClaims } from "../core/claim-auditor.js";
 import {
   DEFAULT_CONFIG,
   getGlobalContradictionDir,
+  getPackageVersion,
   loadConfig,
   safeWriteJson
 } from "../core/config.js";
@@ -47,6 +48,12 @@ import { applyTelemetryFilters, loadTelemetry, recordFeedback } from "../core/te
 import type { ContradictionFinding, ContradictionMode, Severity } from "../core/types.js";
 import { startLspServer } from "../lsp/lsp-server.js";
 import { checkPackagesForCves, extractLockfilePackages } from "../research/cve-checker.js";
+import { inspectLocalNpmSignatures } from "../research/doc-grounder.js";
+import {
+  packageCheckToFindings,
+  verifyPackageInRegistry,
+  type Ecosystem
+} from "../research/registry-checker.js";
 import { runWatcherPass, startWatchDaemon } from "../watch/watcher.js";
 
 function resolvePackageRoot(): string {
@@ -76,9 +83,17 @@ function severityRank(s: Severity): number {
   }
 }
 
+function parseFailThreshold(threshold?: string): Severity {
+  if (!threshold) return "HIGH";
+  const upper = threshold.toUpperCase();
+  if (upper === "BLOCKER" || upper === "HIGH" || upper === "MEDIUM" || upper === "INFO") {
+    return upper;
+  }
+  throw new Error(`Invalid --fail-on severity '${threshold}'. Expected blocker, high, medium, or info.`);
+}
+
 function meetsFailThreshold(findings: ContradictionFinding[], threshold?: string): boolean {
-  if (!threshold) return findings.some((f) => f.severity === "BLOCKER" || f.severity === "HIGH");
-  const minRank = severityRank(threshold.toUpperCase() as Severity);
+  const minRank = severityRank(parseFailThreshold(threshold));
   return findings.some((f) => severityRank(f.severity) >= minRank);
 }
 
@@ -105,13 +120,15 @@ Commands:
   uninstall [--all]
   attach [dir] [--targets cursor,vscode,claude,codex,windsurf,git]
   init [dir]
-  audit [--staged] [--base <ref>] [--claims <file>] [--deps] [--sarif] [--json] [--fail-on blocker|high|medium]
+  audit [--staged] [--base <ref>] [--claims <file>] [--deps] [--sarif] [--json] [--fail-on blocker|high|medium|info]
+  research <pkg...> [--eco npm|pypi|cargo|go] [--offline] [--dir <path>]
   mutate [--test-cmd <cmd>] [--max <n>] [files...]
   verify [--dir <path>]
   watch [--dir <path>]
   lsp [--stdio]
   feedback --fingerprint <hash> [--rule <id>] --reason "<text>" [--global]
-  doctor [--dir <path>]`);
+  doctor [--dir <path>]
+  --version, -v`);
 }
 
 function runInstall(args: string[], pkgRoot: string): void {
@@ -208,6 +225,49 @@ async function runAudit(args: string[], cwd: string): Promise<void> {
   if (meetsFailThreshold(active, failOn)) process.exitCode = 1;
 }
 
+async function runResearch(args: string[], cwd: string): Promise<void> {
+  const root = path.resolve(getFlagValue(args, "--dir") ?? cwd);
+  const ecoRaw = (getFlagValue(args, "--eco") ?? "npm").toLowerCase();
+  if (!["npm", "pypi", "cargo", "go"].includes(ecoRaw)) {
+    console.error(`Invalid --eco '${ecoRaw}'. Expected npm, pypi, cargo, or go.`);
+    process.exitCode = 1;
+    return;
+  }
+  const ecosystem = ecoRaw as Ecosystem;
+  const allowNetwork = !hasFlag(args, "--offline") && loadConfig(root).enableNetworkResearch;
+  const pkgNames = extractPositionalArgs(args, new Set(["--dir", "--eco"]));
+  if (pkgNames.length === 0) {
+    console.error("Usage: contradict research <pkg...> [--eco npm|pypi|cargo|go] [--offline]");
+    process.exitCode = 1;
+    return;
+  }
+
+  const findings: ContradictionFinding[] = [];
+  const registryResults = [];
+  const localSignatures = [];
+  const cveInputs = [];
+
+  for (const name of pkgNames) {
+    const res = await verifyPackageInRegistry(name, ecosystem, { allowNetwork });
+    registryResults.push(res);
+    findings.push(...packageCheckToFindings(res));
+    let localVer: string | undefined;
+    if (ecosystem === "npm") {
+      const sig = inspectLocalNpmSignatures(root, name);
+      if (sig) {
+        localSignatures.push(sig);
+        localVer = sig.installedVersion;
+      }
+    }
+    cveInputs.push({ name, ecosystem, version: localVer ?? res.latestVersion });
+  }
+
+  const cve = await checkPackagesForCves(cveInputs, { allowNetwork, workspaceRoot: root });
+  findings.push(...cve.findings);
+  console.log(JSON.stringify({ registryResults, localSignatures, findings }, null, 2));
+  if (meetsFailThreshold(findings, "high")) process.exitCode = 1;
+}
+
 function extractPositionalArgs(args: string[], valueFlags: Set<string>): string[] {
   const out: string[] = [];
   for (let i = 1; i < args.length; i++) {
@@ -300,11 +360,16 @@ async function main(): Promise<void> {
   const cwd = process.cwd();
 
   if (cmd === "help" || cmd === "--help" || cmd === "-h") return printHelp();
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    console.log(getPackageVersion(pkgRoot));
+    return;
+  }
   if (cmd === "install") return runInstall(args, pkgRoot);
   if (cmd === "uninstall") return runUninstall(args);
   if (cmd === "attach") return runAttach(args, pkgRoot, cwd);
   if (cmd === "init") return runInit(args, cwd);
   if (cmd === "audit") return runAudit(args, cwd);
+  if (cmd === "research") return runResearch(args, cwd);
   if (cmd === "mutate") return runMutate(args, cwd);
   if (cmd === "verify") return runVerify(args, cwd);
   if (cmd === "lsp") return startLspServer();

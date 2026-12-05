@@ -97,6 +97,17 @@ function extractEditedFileAndSnippets(args: Record<string, unknown>): {
       }
     }
   }
+  if (Array.isArray(args.ReplacementChunks)) {
+    for (const item of args.ReplacementChunks) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as Record<string, unknown>).ReplacementContent === "string"
+      ) {
+        textChunks.push((item as Record<string, unknown>).ReplacementContent as string);
+      }
+    }
+  }
   return { filePath, textChunks };
 }
 

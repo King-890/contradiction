@@ -94,6 +94,11 @@ await Promise.all([
   }),
   esbuild.build({
     ...common,
+    entryPoints: ["src/hooks/cursor-dispatch.ts"],
+    outfile: "dist/cursor-dispatch.mjs"
+  }),
+  esbuild.build({
+    ...common,
     entryPoints: ["src/mcp/server.ts"],
     outfile: "dist/mcp-server.mjs",
     banner: {

@@ -1,31 +1,25 @@
 import * as fs from "node:fs";
 import { builtinModules } from "node:module";
 import * as path from "node:path";
-import { makeFingerprint, safeReadJson } from "./config.js";
+import { createFinding, safeReadJson, walkFiles } from "./config.js";
 import type { ContradictionFinding } from "./types.js";
 
 const NODE_BUILTINS = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]));
 
+const PYTHON_STDLIB = new Set([
+  "abc", "argparse", "asyncio", "base64", "collections", "contextlib", "copy", "csv",
+  "dataclasses", "datetime", "decimal", "enum", "functools", "glob", "gzip", "hashlib",
+  "hmac", "html", "http", "importlib", "inspect", "io", "itertools", "json", "logging",
+  "math", "os", "pathlib", "pickle", "platform", "random", "re", "shutil", "signal",
+  "socket", "sqlite3", "statistics", "string", "subprocess", "sys", "tempfile", "textwrap",
+  "threading", "time", "typing", "unittest", "urllib", "uuid", "warnings", "xml", "zipfile"
+]);
+
 function collectWorkspaceBasenames(root: string, maxFiles = 1500): Set<string> {
   const basenames = new Set<string>();
   const skip = new Set(["node_modules", ".git", "dist", "coverage", ".next", "target", ".venv", "venv"]);
-  const stack = [root];
-  while (stack.length > 0 && basenames.size < maxFiles) {
-    const dir = stack.pop()!;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (skip.has(entry.name)) continue;
-      if (entry.isDirectory()) {
-        stack.push(path.join(dir, entry.name));
-      } else if (entry.isFile()) {
-        basenames.add(entry.name);
-      }
-    }
+  for (const full of walkFiles(root, { skipDirs: skip, maxFiles })) {
+    basenames.add(path.basename(full));
   }
   return basenames;
 }
@@ -57,6 +51,28 @@ function getManifestDeclaredPackages(workspaceRoot: string): Set<string> {
     const raw = fs.readFileSync(pyPath, "utf8");
     for (const m of raw.matchAll(/["']([A-Za-z0-9_.-]+)(?:[><=!~].*)?["']/g)) {
       if (m[1]) declared.add(m[1].toLowerCase());
+    }
+  }
+  const cargoPath = path.join(workspaceRoot, "Cargo.toml");
+  if (fs.existsSync(cargoPath)) {
+    let inDeps = false;
+    for (const line of fs.readFileSync(cargoPath, "utf8").split(/\r?\n/)) {
+      const clean = line.trim();
+      if (clean.startsWith("[")) {
+        inDeps = /^\[(?:dev-|build-)?dependencies(?:\.[^\]]+)?\]/.test(clean);
+        continue;
+      }
+      if (!inDeps || clean.startsWith("#")) continue;
+      const m = /^([A-Za-z0-9_-]+)\s*=/.exec(clean);
+      if (m?.[1]) declared.add(m[1].toLowerCase());
+    }
+  }
+
+  const goModPath = path.join(workspaceRoot, "go.mod");
+  if (fs.existsSync(goModPath)) {
+    for (const line of fs.readFileSync(goModPath, "utf8").split(/\r?\n/)) {
+      const m = /^\s*(?:require\s+)?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+)/.exec(line);
+      if (m?.[1]) declared.add(m[1]);
     }
   }
   return declared;
@@ -107,35 +123,34 @@ function auditFilePathClaims(
         verifiedClaims.push(`file-basename:${rel}`);
         continue;
       }
-      findings.push({
-        id: "CLAIM_MISSING_FILE",
-        fingerprint: makeFingerprint(["CLAIM_MISSING_FILE", rel]),
-        verdict: "CONTRADICTED_BY_EVIDENCE",
-        tier: "TIER1_SOUND",
-        severity: "HIGH",
-        claim: `Referenced file '${rel}' exists in workspace`,
-        evidence: `File '${rel}' does not exist at '${abs}'.`,
-        file: rel,
-        line: 1,
-        suggestedFix: { description: `Verify the exact path or create '${rel}' if it is a planned new file.` }
-      });
+      findings.push(
+        createFinding(
+          "CLAIM_MISSING_FILE",
+          [rel],
+          `Referenced file '${rel}' exists in workspace`,
+          `File '${rel}' does not exist at '${abs}'.`,
+          {
+            file: rel,
+            line: 1,
+            fix: `Verify the exact path or create '${rel}' if it is a planned new file.`
+          }
+        )
+      );
       continue;
     }
 
     if (claimedLine !== undefined) {
       const lineCount = fs.readFileSync(abs, "utf8").split(/\r?\n/).length;
       if (claimedLine > lineCount || claimedLine < 1) {
-        findings.push({
-          id: "CLAIM_INVALID_LINE_REF",
-          fingerprint: makeFingerprint(["CLAIM_INVALID_LINE_REF", rel, claimedLine]),
-          verdict: "CONTRADICTED_BY_EVIDENCE",
-          tier: "TIER1_SOUND",
-          severity: "MEDIUM",
-          claim: `Line reference '${rel}:${claimedLine}' is within file bounds`,
-          evidence: `'${rel}' only has ${lineCount} line(s), cannot reference line ${claimedLine}.`,
-          file: rel,
-          line: lineCount
-        });
+        findings.push(
+          createFinding(
+            "CLAIM_INVALID_LINE_REF",
+            [rel, claimedLine],
+            `Line reference '${rel}:${claimedLine}' is within file bounds`,
+            `'${rel}' only has ${lineCount} line(s), cannot reference line ${claimedLine}.`,
+            { severity: "MEDIUM", file: rel, line: lineCount }
+          )
+        );
         continue;
       }
     }
@@ -186,18 +201,15 @@ function auditScriptClaims(
     const scriptName = m[1];
     if (!scriptName || builtinCmds.has(scriptName)) continue;
     if (!scripts.has(scriptName)) {
-      findings.push({
-        id: "CLAIM_MISSING_NPM_SCRIPT",
-        fingerprint: makeFingerprint(["CLAIM_MISSING_NPM_SCRIPT", scriptName]),
-        verdict: "CONTRADICTED_BY_EVIDENCE",
-        tier: "TIER1_SOUND",
-        severity: "HIGH",
-        claim: `Package script '${scriptName}' exists in package.json`,
-        evidence: `package.json scripts (${Array.from(scripts).join(", ") || "none"}) do not define '${scriptName}'.`,
-        file: "package.json",
-        line: 1,
-        suggestedFix: { description: `Use an existing script or add '${scriptName}' to package.json.` }
-      });
+      findings.push(
+        createFinding(
+          "CLAIM_MISSING_NPM_SCRIPT",
+          [scriptName],
+          `Package script '${scriptName}' exists in package.json`,
+          `package.json scripts (${Array.from(scripts).join(", ") || "none"}) do not define '${scriptName}'.`,
+          { file: "package.json", line: 1, fix: `Use an existing script or add '${scriptName}' to package.json.` }
+        )
+      );
     } else {
       verifiedClaims.push(`script:${scriptName}`);
     }
@@ -233,17 +245,15 @@ function auditSymbolAndPackageClaims(
 
       const primaryFile = candidateFiles[0]!;
       if (!foundInAny) {
-        findings.push({
-          id: "CLAIM_MISSING_SYMBOL",
-          fingerprint: makeFingerprint(["CLAIM_MISSING_SYMBOL", primaryFile, symName]),
-          verdict: "CONTRADICTED_BY_EVIDENCE",
-          tier: "TIER1_SOUND",
-          severity: "HIGH",
-          claim: `Symbol '${symName}' is exported/defined in '${primaryFile}'`,
-          evidence: `Could not locate exported definition '${symName}' in '${primaryFile}'.`,
-          file: primaryFile,
-          line: 1
-        });
+        findings.push(
+          createFinding(
+            "CLAIM_MISSING_SYMBOL",
+            [primaryFile, symName],
+            `Symbol '${symName}' is exported/defined in '${primaryFile}'`,
+            `Could not locate exported definition '${symName}' in '${primaryFile}'.`,
+            { file: primaryFile, line: 1 }
+          )
+        );
       } else {
         verifiedClaims.push(`symbol:${primaryFile}#${symName}`);
       }
@@ -258,16 +268,43 @@ function auditSymbolAndPackageClaims(
     const pkgName = mod.startsWith("@") ? mod.split("/").slice(0, 2).join("/") : mod.split("/")[0]!;
     if (NODE_BUILTINS.has(pkgName)) continue;
     if (declaredPackages.size > 0 && !declaredPackages.has(pkgName)) {
-      findings.push({
-        id: "CLAIM_UNDECLARED_PACKAGE",
-        fingerprint: makeFingerprint(["CLAIM_UNDECLARED_PACKAGE", pkgName]),
-        verdict: "UNVERIFIED_CLAIM",
-        tier: "TIER1_SOUND",
-        severity: "HIGH",
-        claim: `Package '${pkgName}' is declared in project dependencies`,
-        evidence: `'${pkgName}' is referenced in code/plan snippet but is missing from package.json / requirements.txt / pyproject.toml.`,
-        suggestedFix: { description: `Verify '${pkgName}' on npm/PyPI with contradict_deep_research before installing it.` }
-      });
+      findings.push(
+        createFinding(
+          "CLAIM_UNDECLARED_PACKAGE",
+          [pkgName],
+          `Package '${pkgName}' is declared in project dependencies`,
+          `'${pkgName}' is referenced in code/plan snippet but is missing from package.json / requirements.txt / pyproject.toml.`,
+          {
+            verdict: "UNVERIFIED_CLAIM",
+            fix: `Verify '${pkgName}' on npm/PyPI with contradict_deep_research before installing it.`
+          }
+        )
+      );
+    }
+  }
+
+  const hasPythonManifest =
+    fs.existsSync(path.join(root, "requirements.txt")) ||
+    fs.existsSync(path.join(root, "pyproject.toml"));
+  if (hasPythonManifest) {
+    const pyImportRe = /^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_]*)\s+import\b|import\s+([A-Za-z_][A-Za-z0-9_]*))/gm;
+    for (const m of claimText.matchAll(pyImportRe)) {
+      const mod = (m[1] || m[2] || "").toLowerCase();
+      if (!mod || PYTHON_STDLIB.has(mod) || mod.startsWith("_")) continue;
+      if (declaredPackages.size > 0 && !declaredPackages.has(mod) && !declaredPackages.has(mod.replace(/_/g, "-"))) {
+        findings.push(
+          createFinding(
+            "CLAIM_UNDECLARED_PACKAGE",
+            [mod],
+            `Python package '${mod}' is declared in project dependencies`,
+            `'${mod}' is imported in plan/code snippet but missing from requirements.txt / pyproject.toml.`,
+            {
+              verdict: "UNVERIFIED_CLAIM",
+              fix: `Verify '${mod}' on PyPI with contradict_deep_research before installing it.`
+            }
+          )
+        );
+      }
     }
   }
 }

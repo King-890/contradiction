@@ -282,4 +282,59 @@ describe("Contradiction v3.0.0 Perfection Modules", () => {
     });
     expect(rustTest.map((f) => f.id)).toContain("TEST_DELETED_ASSERTIONS");
   });
+
+  it("v3.3 fixes: ignorePaths glob safety, 8-axis ambiguity, comment-safe CORS, SQL concat/YAML load, Rust/Go/Python claims, and MCP manifest sync", async () => {
+    // 1. ignorePaths glob must ignore src/generated/** without skipping src/real.ts
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-ignore-"));
+    tempDirs.push(ws);
+    fs.mkdirSync(path.join(ws, ".contradiction"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "src", "generated"), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, ".contradiction", "config.json"),
+      JSON.stringify({ ignorePaths: ["src/generated/**"] })
+    );
+    fs.writeFileSync(path.join(ws, "src", "generated", "gen.ts"), "export const x = eval('1');\n");
+    fs.writeFileSync(path.join(ws, "src", "real.ts"), "export const y = eval('2');\n");
+    const { contradictDiff } = await import("../../src/core/diff-contradictor.js");
+    const diffFindings = await contradictDiff(ws);
+    expect(diffFindings.some((f) => f.file === "src/generated/gen.ts")).toBe(false);
+    expect(diffFindings.some((f) => f.file === "src/real.ts" && f.id === "DIFF_INJECTION_SINK")).toBe(true);
+
+    // 2. Ambiguity auditor includes Performance & Scale + Deployment & Environment
+    const { auditRequirementsAmbiguity } = await import("../../src/core/ambiguity-auditor.js");
+    const amb = auditRequirementsAmbiguity("Deploy a search query worker service");
+    expect(amb.missingAxes).toContain("Performance & Scale");
+    expect(amb.missingAxes).toContain("Deployment & Environment");
+
+    // 3. CWE rules: ignore comments on CORS, catch SQL concatenation & Python unsafe yaml.load
+    const commentCors = inspectSecurityCwes(
+      "src/cors.ts",
+      "// origin: '*' with credentials: true is insecure\nexport const ok = true;\n"
+    );
+    expect(commentCors).toEqual([]);
+
+    const sqlPlus = inspectSecurityCwes(
+      "src/repo.ts",
+      'const q = "SELECT * FROM users WHERE id = " + userId;'
+    );
+    expect(sqlPlus.map((f) => f.id)).toContain("SEC_SQL_INTERPOLATION");
+
+    const pyYamlUnsafe = inspectSecurityCwes("loader.py", "data = yaml.load(raw)");
+    expect(pyYamlUnsafe.map((f) => f.id)).toContain("SEC_UNSAFE_DESERIALIZATION");
+    const pyYamlSafe = inspectSecurityCwes("loader.py", "data = yaml.safe_load(raw)");
+    expect(pyYamlSafe).toEqual([]);
+
+    // 4. Cargo.toml & Python unquoted import verification in claim-auditor
+    const { auditClaims } = await import("../../src/core/claim-auditor.js");
+    const pyWs = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-claims-"));
+    tempDirs.push(pyWs);
+    fs.writeFileSync(path.join(pyWs, "requirements.txt"), "fastapi==0.115.0\n");
+    const claimRes = auditClaims(pyWs, "import os\nfrom fastapi import FastAPI\nfrom phantom_py_pkg import run\n");
+    expect(claimRes.findings.map((f) => f.id)).toEqual(["CLAIM_UNDECLARED_PACKAGE"]);
+    expect(claimRes.findings[0]?.evidence).toContain("phantom_py_pkg");
+
+    // 5. Real repository passes auditBuildIntegrity (including server.json + mcpName sync)
+    const repoRoot = path.resolve(__dirname, "..", "..");
+    expect(auditBuildIntegrity(repoRoot)).toEqual([]);
+  });
 });

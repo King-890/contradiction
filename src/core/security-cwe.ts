@@ -33,7 +33,13 @@ function buildLineCweRules(): CweLineRule[] {
   const sqlClause =
     "(?:SELECT\\b[^`\"']*\\bFROM\\b|INSERT\\s+INTO\\b|UPDATE\\s+[\\w.`\"\\[\\]]+\\s+SET\\b|DELETE\\s+FROM\\b)";
   const sqlRe = new RegExp(
-    "(?:`[^`]*" + sqlClause + "[^`]*\\$\\{[^`]+`|f[\"'][^\"']*" + sqlClause + "[^\"']*\\{[^\"']+[\"'])",
+    "(?:`[^`]*" +
+      sqlClause +
+      "[^`]*\\$\\{[^`]+`|f[\"'][^\"']*" +
+      sqlClause +
+      "[^\"']*\\{[^\"']+[\"']|[\"'][^\"']*" +
+      sqlClause +
+      "[^\"']*[\"']\\s*\\+\\s*[A-Za-z_$])",
     "i"
   );
   const cmdRe = new RegExp(
@@ -120,9 +126,11 @@ export function inspectSecurityCwes(
     targetLines ??
     content.split(/\r?\n/).map((text, idx) => ({ line: idx + 1, text }));
 
+  const codeLines: string[] = [];
   for (const { line, text } of lines) {
     const codeOnly = stripCommentsAndRegexes(text, relPath);
     if (!codeOnly.trim()) continue;
+    codeLines.push(codeOnly);
 
     for (const rule of LINE_CWE_RULES) {
       if (rule.re.test(codeOnly) && (!rule.guard || rule.guard(codeOnly))) {
@@ -140,9 +148,25 @@ export function inspectSecurityCwes(
         });
       }
     }
+
+    if (relPath.endsWith(".py") && /\byaml\.load\s*\([^)]*\)/.test(codeOnly) && !/Loader\s*=/.test(codeOnly)) {
+      findings.push({
+        id: "SEC_UNSAFE_DESERIALIZATION",
+        fingerprint: makeFingerprint(["SEC_UNSAFE_DESERIALIZATION", relPath, line]),
+        verdict: "CONTRADICTED_BY_EVIDENCE",
+        tier: "TIER1_SOUND",
+        severity: "HIGH",
+        claim: `YAML deserialization in '${relPath}' uses safe loaders`,
+        evidence: `${relPath}:${line} calls yaml.load() without SafeLoader, enabling arbitrary code execution (CWE-502).`,
+        file: relPath,
+        line,
+        suggestedFix: { description: "Use yaml.safe_load(...) or pass Loader=yaml.SafeLoader." }
+      });
+    }
   }
 
-  if (/origin\s*:\s*["']\*["']/.test(content) && /credentials\s*:\s*true/.test(content)) {
+  const joinedCode = codeLines.join("\n");
+  if (/origin\s*:\s*["']\*["']/.test(joinedCode) && /credentials\s*:\s*true/.test(joinedCode)) {
     findings.push({
       id: "SEC_CORS_WILDCARD_CREDENTIALS",
       fingerprint: makeFingerprint(["SEC_CORS_WILDCARD_CREDENTIALS", relPath]),

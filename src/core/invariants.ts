@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import yaml from "js-yaml";
-import { makeFingerprint, toPosixRel } from "./config.js";
+import { makeFingerprint, matchesGlob, toPosixRel } from "./config.js";
 import type { ContradictionFinding, InvariantRule } from "./types.js";
 
 export const DEFAULT_INVARIANTS: InvariantRule[] = [
@@ -20,21 +20,9 @@ export const DEFAULT_INVARIANTS: InvariantRule[] = [
   }
 ];
 
-function globToRegex(glob: string): RegExp {
-  const escaped = glob
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*\//g, "::DOUBLESTAR_SLASH::")
-    .replace(/\*\*/g, "::DOUBLESTAR::")
-    .replace(/\*/g, "[^/]*")
-    .replace(/::DOUBLESTAR_SLASH::/g, "(?:.*/)?")
-    .replace(/::DOUBLESTAR::/g, ".*");
-  return new RegExp(`^${escaped}$`);
-}
-
 function matchesAnyGlob(relPath: string, globs?: string[]): boolean {
   if (!globs || globs.length === 0) return true;
-  const norm = relPath.replace(/\\/g, "/");
-  return globs.some((g) => globToRegex(g).test(norm));
+  return matchesGlob(relPath, globs);
 }
 
 export function loadInvariants(workspaceRoot: string): InvariantRule[] {
@@ -69,6 +57,19 @@ export function addInvariant(workspaceRoot: string, rule: InvariantRule): string
   filtered.push(rule);
   fs.writeFileSync(filePath, yaml.dump({ invariants: filtered }), "utf8");
   return filePath;
+}
+
+export function removeInvariant(workspaceRoot: string, ruleId: string): boolean {
+  const filePath = path.join(workspaceRoot, ".contradiction", "invariants.yml");
+  if (!fs.existsSync(filePath)) return false;
+  const parsed = yaml.load(fs.readFileSync(filePath, "utf8")) as
+    | { invariants?: InvariantRule[] }
+    | null;
+  const existing = parsed?.invariants ?? [];
+  const filtered = existing.filter((r) => r.id !== ruleId);
+  if (filtered.length === existing.length) return false;
+  fs.writeFileSync(filePath, yaml.dump({ invariants: filtered }), "utf8");
+  return true;
 }
 
 export function evaluateInvariantsOnFile(

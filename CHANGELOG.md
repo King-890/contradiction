@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.3.0 — 2026-12-05
+
+### Added
+- **Official MCP Registry Spec Compliance** (`server.json`, `package.json`, `src/core/build-auditor.ts`): Upgraded `server.json` to official schema `2025-12-11` (`packages[]` with `registryType`, `version`, and `transport`), added `"mcpName": "io.github.King-890/contradiction"` in `package.json`, and added automated manifest verification (`BUILD_MCP_SCHEMA_DRIFT`, `BUILD_MCP_NAME_MISMATCH`).
+- **Cursor & Claude Code Native Plugin Hooks** (`src/hooks/cursor-dispatch.ts`, `src/adapters/cursor.ts`, `hooks/claude-hooks.json`, `.claude-plugin/plugin.json`): Added Cursor `.cursor/hooks.json` (`beforeShellExecution`, `afterFileEdit`) and Claude Code plugin `hooks/claude-hooks.json` wiring.
+- **Multi-Lockfile OSV & Chained Command Parsing** (`src/research/cve-checker.ts`, `src/research/registry-checker.ts`): Expanded `extractLockfilePackages` to `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `requirements.txt`, and `go.sum`; upgraded `parseInstallCommand` across chained `&&`/`;` commands; added `contradict research` and `--version` CLI commands.
+- **Rule Removal & 8-Axis Ambiguity Coverage** (`src/core/invariants.ts`, `src/mcp/server.ts`, `src/core/ambiguity-auditor.ts`): Added `remove` to `contradict_manage_invariants`, added `Performance & Scale` and `Deployment & Environment` axes, and wired `scanWorkspaceRuleSecurity` into `contradict_verify_completion`.
+
+### Fixed
+- **`config.ignorePaths` Glob Bug** (`src/core/diff-contradictor.ts`, `src/core/config.ts`): Replaced prefix-only check that over-matched parent directories (e.g. `src/generated/**` skipping `src/`) with shared `matchesGlob`.
+- **CWE Precision & Multi-Chunk Hook Inspection** (`src/core/security-cwe.ts`, `src/hooks/dispatch.ts`, `src/cli/cli.ts`): Ignored commented CORS strings, added SQL `+` concatenation and Python `yaml.load()` CWE-502 detection, inspected Antigravity `ReplacementChunks` in `PreToolUse`, and strictly validated `--fail-on` flags.
+
 ## 3.2.2 — 2026-12-05
 
 ### Fixed

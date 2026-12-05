@@ -1,6 +1,8 @@
 {
   "name": "contradiction",
-  "version": "3.2.2",
+  "version": "3.3.0",
+  "hooks": "./hooks/claude-hooks.json",
+  "mcpServers": "./mcp_config.json",
   "description": "Research-hardened adversarial verification, deep-research grounding, and lifecycle gating plugin for AI agents, IDEs, and Git workflows.",
   "author": {
     "name": "King-890"

@@ -12,9 +12,9 @@ import { z } from "zod";
 import { auditRequirementsAmbiguity } from "../core/ambiguity-auditor.js";
 import { auditBuildIntegrity } from "../core/build-auditor.js";
 import { auditClaims } from "../core/claim-auditor.js";
-import { loadConfig } from "../core/config.js";
+import { getPackageVersion, loadConfig } from "../core/config.js";
 import { contradictDiff } from "../core/diff-contradictor.js";
-import { addInvariant, loadInvariants } from "../core/invariants.js";
+import { addInvariant, loadInvariants, removeInvariant } from "../core/invariants.js";
 import { runDifferentialMutationProbe } from "../core/mutation-probe.js";
 import { profileProject } from "../core/profiler.js";
 import { scanWorkspaceRuleSecurity } from "../core/rule-security.js";
@@ -297,9 +297,10 @@ function registerResearchAndVerifyTools(server: McpServer): void {
         }
       }
       const diffFindings = await contradictDiff(root);
+      const secFindings = scanWorkspaceRuleSecurity(root);
       const buildFindings = auditBuildIntegrity(root);
       const claimFindings = specText ? auditClaims(root, specText).findings : [];
-      const { active } = applyTelemetryFilters([...buildFindings, ...diffFindings, ...claimFindings], root);
+      const { active } = applyTelemetryFilters([...secFindings, ...buildFindings, ...diffFindings, ...claimFindings], root);
       const allPassed = commandResults.every((c) => c.passed);
       const hasBlockers = active.some((f) => f.severity === "BLOCKER" || f.severity === "HIGH");
       return jsonTextResult({
@@ -313,10 +314,11 @@ function registerResearchAndVerifyTools(server: McpServer): void {
 
   server.tool(
     "contradict_manage_invariants",
-    "Read or add project-specific architectural invariants in .contradiction/invariants.yml.",
+    "Read, add, or remove project-specific architectural invariants in .contradiction/invariants.yml.",
     {
       workspaceRoot: z.string().describe("Absolute path to the workspace root."),
-      action: z.enum(["list", "add"]),
+      action: z.enum(["list", "add", "remove"]),
+      ruleId: z.string().optional().describe("Rule id to remove when action is 'remove'."),
       rule: z
         .object({
           id: z.string(),
@@ -329,16 +331,19 @@ function registerResearchAndVerifyTools(server: McpServer): void {
         })
         .optional()
     },
-    async ({ workspaceRoot, action, rule }) => {
+    async ({ workspaceRoot, action, ruleId, rule }) => {
       const root = path.resolve(workspaceRoot);
       if (action === "add" && rule) return jsonTextResult({ savedPath: addInvariant(root, rule), rule });
+      if (action === "remove" && ruleId) {
+        return jsonTextResult({ removed: removeInvariant(root, ruleId), ruleId });
+      }
       return jsonTextResult({ rules: loadInvariants(root) });
     }
   );
 }
 
 export function createContradictionMcpServer(): McpServer {
-  const server = new McpServer({ name: "contradiction-engine", version: "3.2.2" });
+  const server = new McpServer({ name: "contradiction-engine", version: getPackageVersion() });
   registerDashboardAndFeedback(server);
   registerCoreAuditTools(server);
   registerResearchAndVerifyTools(server);

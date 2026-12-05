@@ -67,6 +67,12 @@ describe("Cross-IDE & Global Plugin Adapters", () => {
     expect(fs.readFileSync(path.join(repo, ".cursor", "rules", "contradiction.mdc"), "utf8")).toContain(
       "alwaysApply: true"
     );
+    const cursorHooks = JSON.parse(
+      fs.readFileSync(path.join(repo, ".cursor", "hooks.json"), "utf8")
+    ) as { version: number; hooks: Record<string, unknown[]> };
+    expect(cursorHooks.version).toBe(1);
+    expect(cursorHooks.hooks.beforeShellExecution).toBeDefined();
+    expect(cursorHooks.hooks.afterFileEdit).toBeDefined();
 
     attachCodexAndWindsurfRepo(repo, pkgRoot, backupDir);
     expect(fs.readFileSync(path.join(repo, ".codex", "config.toml"), "utf8")).toContain(

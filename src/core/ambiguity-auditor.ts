@@ -43,6 +43,18 @@ const RISK_AXES: RiskAxis[] = [
     question: "How are duplicate deliveries, concurrent updates, and partial failures prevented (idempotency keys, transactions)?"
   },
   {
+    name: "Performance & Scale",
+    triggerRe: /\b(?:search|query|list|feed|stream|analytics|export|bulk|pagination|cache|concurrent|throughput|latency)\b/i,
+    satisfiedRe: /\b(?:limit|page|cursor|offset|pagination|cache|ttl|index|timeout|rate\s*limit|batch\s*size|debounce|throttle|max|cap|o\(n\)|complexity)\b/i,
+    question: "What are the pagination/batch bounds, caching/timeout limits, and expected scale?"
+  },
+  {
+    name: "Deployment & Environment",
+    triggerRe: /\b(?:deploy|release|publish|docker|container|env|secret|config|webhook|ci|worker|cron)\b/i,
+    satisfiedRe: /\b(?:env\.example|environment\s*variables?|process\.env|secrets?|docker|port|healthcheck|ci|oidc|region|node\s*>=\s*\d+)\b/i,
+    question: "Which environment variables, secrets, runtime versions, and deployment targets are required?"
+  },
+  {
     name: "Backward Compatibility",
     triggerRe: /\b(?:refactor|migrate|replace|rename|deprecate|upgrade|breaking|remove)\b/i,
     satisfiedRe: /\b(?:compat\w*|deprecat\w*|alias\w*|fallback\w*|version\w*|adapter\w*|shims?|breaking)\b/i,

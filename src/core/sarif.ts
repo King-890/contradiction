@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { getPackageVersion } from "./config.js";
 import type { ContradictionFinding, Severity } from "./types.js";
 
 function mapSeverityToSarifLevel(severity: Severity): "error" | "warning" | "note" {
@@ -25,7 +26,8 @@ export interface SarifLog {
         rules: Array<{
           id: string;
           shortDescription: { text: string };
-          properties: { verdict: string; tier: string };
+          helpUri?: string;
+          properties: { verdict: string; tier: string; tags: string[] };
         }>;
       };
     };
@@ -47,11 +49,16 @@ export interface SarifLog {
 export function buildSarifReport(
   findings: ContradictionFinding[],
   workspaceRoot: string,
-  version = "3.2.2"
+  version = getPackageVersion(workspaceRoot)
 ): SarifLog {
   const ruleMap = new Map<
     string,
-    { id: string; shortDescription: { text: string }; properties: { verdict: string; tier: string } }
+    {
+      id: string;
+      shortDescription: { text: string };
+      helpUri?: string;
+      properties: { verdict: string; tier: string; tags: string[] };
+    }
   >();
 
   for (const f of findings) {
@@ -59,7 +66,12 @@ export function buildSarifReport(
       ruleMap.set(f.id, {
         id: f.id,
         shortDescription: { text: f.claim },
-        properties: { verdict: f.verdict, tier: f.tier }
+        helpUri: "https://github.com/King-890/contradiction#readme",
+        properties: {
+          verdict: f.verdict,
+          tier: f.tier,
+          tags: [f.id.startsWith("SEC_") || f.id.startsWith("RULE_") ? "security" : "verification", "contradiction"]
+        }
       });
     }
   }

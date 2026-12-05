@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { safeWriteJson } from "../core/config.js";
 import {
   CONTRADICTION_RULE_SNIPPET,
+  backupExistingFile,
   mergeMcpConfigEntry,
   removeMcpConfigEntry
 } from "./marker-fs.js";
@@ -28,7 +30,30 @@ export function attachCursorRepo(repoRoot: string, packageRoot: string, backupDi
     { command: "node", args: [path.join(packageRoot, "dist", "mcp-server.mjs")] },
     backupDir
   );
-  return [mdcPath, mcpPath];
+
+  const cursorHooksPath = path.join(repoRoot, ".cursor", "hooks.json");
+  const cursorHookScript = path.join(packageRoot, "dist", "cursor-dispatch.mjs");
+  backupExistingFile(cursorHooksPath, backupDir);
+  safeWriteJson(cursorHooksPath, {
+    $schema: "https://unpkg.com/cursor-hooks/schema/hooks.schema.json",
+    version: 1,
+    hooks: {
+      beforeShellExecution: [
+        {
+          command: `node "${cursorHookScript}" beforeShellExecution`,
+          timeout: 10,
+          failClosed: true
+        }
+      ],
+      afterFileEdit: [
+        {
+          command: `node "${cursorHookScript}" afterFileEdit`,
+          timeout: 15
+        }
+      ]
+    }
+  });
+  return [mdcPath, mcpPath, cursorHooksPath];
 }
 
 export function installCursorGlobal(

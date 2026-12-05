@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkPackagesForCves } from "../../src/research/cve-checker.js";
+import { checkPackagesForCves, extractLockfilePackages } from "../../src/research/cve-checker.js";
 import { inspectLocalNpmSignatures } from "../../src/research/doc-grounder.js";
 import {
   encodeGoModulePath,
@@ -113,5 +113,32 @@ describe("Deep-Research Verification Modules", () => {
     const yamlInfo = inspectLocalNpmSignatures(repoRoot, "js-yaml");
     expect(yamlInfo).not.toBeNull();
     expect(yamlInfo?.exportedSymbols.length).toBeGreaterThan(0);
+  });
+
+  it("parses chained install commands and multi-ecosystem lockfiles (pnpm, yarn, uv, requirements, go.sum)", () => {
+    const parsed = parseInstallCommand("npm install express && pip install requests && cargo add serde");
+    expect(parsed).toEqual([
+      { ecosystem: "npm", name: "express" },
+      { ecosystem: "pypi", name: "requests" },
+      { ecosystem: "cargo", name: "serde" }
+    ]);
+
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-locks-"));
+    try {
+      fs.writeFileSync(path.join(ws, "pnpm-lock.yaml"), "packages:\n  /zod@3.23.8:\n    resolution: {}\n");
+      fs.writeFileSync(path.join(ws, "requirements.txt"), "fastapi==0.115.0\n");
+      fs.writeFileSync(path.join(ws, "go.sum"), "github.com/gin-gonic/gin v1.10.0 h1:abc\n");
+
+      const extracted = extractLockfilePackages(ws);
+      expect(extracted).toEqual(
+        expect.arrayContaining([
+          { name: "zod", ecosystem: "npm", version: "3.23.8" },
+          { name: "fastapi", ecosystem: "pypi", version: "0.115.0" },
+          { name: "github.com/gin-gonic/gin", ecosystem: "go", version: "1.10.0" }
+        ])
+      );
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
   });
 });

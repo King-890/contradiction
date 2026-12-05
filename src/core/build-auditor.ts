@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { makeFingerprint, safeReadJson, toPosixRel } from "./config.js";
+import { createFinding, safeReadJson, toPosixRel, walkFiles } from "./config.js";
 import { isTestFile } from "./test-integrity.js";
 import type { ContradictionFinding } from "./types.js";
 
@@ -61,20 +61,19 @@ function checkPackageManifestTargets(root: string, findings: ContradictionFindin
   for (const { label, relPath } of targets) {
     const abs = path.resolve(root, relPath);
     if (!fs.existsSync(abs)) {
-      findings.push({
-        id: "BUILD_MISSING_ENTRYPOINT",
-        fingerprint: makeFingerprint(["BUILD_MISSING_ENTRYPOINT", label, relPath]),
-        verdict: "CONTRADICTED_BY_EVIDENCE",
-        tier: "TIER1_SOUND",
-        severity: "HIGH",
-        claim: `Package field '${label}' resolves to an existing built or source file`,
-        evidence: `package.json '${label}' points to '${relPath}', which does not exist at '${abs}'.`,
-        file: "package.json",
-        line: 1,
-        suggestedFix: {
-          description: `Run your build script or fix '${label}' in package.json so '${relPath}' exists before packaging.`
-        }
-      });
+      findings.push(
+        createFinding(
+          "BUILD_MISSING_ENTRYPOINT",
+          [label, relPath],
+          `Package field '${label}' resolves to an existing built or source file`,
+          `package.json '${label}' points to '${relPath}', which does not exist at '${abs}'.`,
+          {
+            file: "package.json",
+            line: 1,
+            fix: `Run your build script or fix '${label}' in package.json so '${relPath}' exists before packaging.`
+          }
+        )
+      );
     }
   }
 
@@ -83,20 +82,20 @@ function checkPackageManifestTargets(root: string, findings: ContradictionFindin
     if (!clean || clean.includes("*")) continue;
     const abs = path.resolve(root, clean);
     if (!fs.existsSync(abs)) {
-      findings.push({
-        id: "BUILD_MISSING_PACKAGE_FILE",
-        fingerprint: makeFingerprint(["BUILD_MISSING_PACKAGE_FILE", fileEntry]),
-        verdict: "CONTRADICTED_BY_EVIDENCE",
-        tier: "TIER1_SOUND",
-        severity: "MEDIUM",
-        claim: `Declared package.files entry '${fileEntry}' exists on disk`,
-        evidence: `package.json 'files' includes '${fileEntry}', which is missing from '${root}'.`,
-        file: "package.json",
-        line: 1,
-        suggestedFix: {
-          description: `Create '${fileEntry}', run the build, or remove the stale entry from package.json 'files'.`
-        }
-      });
+      findings.push(
+        createFinding(
+          "BUILD_MISSING_PACKAGE_FILE",
+          [fileEntry],
+          `Declared package.files entry '${fileEntry}' exists on disk`,
+          `package.json 'files' includes '${fileEntry}', which is missing from '${root}'.`,
+          {
+            severity: "MEDIUM",
+            file: "package.json",
+            line: 1,
+            fix: `Create '${fileEntry}', run the build, or remove the stale entry from package.json 'files'.`
+          }
+        )
+      );
     }
   }
 }
@@ -119,20 +118,19 @@ function scanEsmFileImports(
       if (!spec || spec === "." || spec === ".." || spec.endsWith("/") || hasKnownExt.test(spec)) {
         continue;
       }
-      findings.push({
-        id: "BUILD_ESM_EXTENSION_MISSING",
-        fingerprint: makeFingerprint(["BUILD_ESM_EXTENSION_MISSING", rel, i + 1, spec]),
-        verdict: "CONTRADICTED_BY_EVIDENCE",
-        tier: "TIER1_SOUND",
-        severity: "HIGH",
-        claim: `Relative import '${spec}' in NodeNext module includes an explicit file extension`,
-        evidence: `${rel}:${i + 1} imports '${spec}' without a '.js'/'.mjs' extension required by tsconfig moduleResolution='${modRes}'.`,
-        file: rel,
-        line: i + 1,
-        suggestedFix: {
-          description: `Update '${spec}' to '${spec}.js' (or '${spec}/index.js' for a directory barrel).`
-        }
-      });
+      findings.push(
+        createFinding(
+          "BUILD_ESM_EXTENSION_MISSING",
+          [rel, i + 1, spec],
+          `Relative import '${spec}' in NodeNext module includes an explicit file extension`,
+          `${rel}:${i + 1} imports '${spec}' without a '.js'/'.mjs' extension required by tsconfig moduleResolution='${modRes}'.`,
+          {
+            file: rel,
+            line: i + 1,
+            fix: `Update '${spec}' to '${spec}.js' (or '${spec}/index.js' for a directory barrel).`
+          }
+        )
+      );
     }
   }
 }
@@ -148,29 +146,13 @@ function checkNodeNextEsmImports(root: string, findings: ContradictionFinding[])
   if (modRes !== "nodenext" && modRes !== "node16") return;
 
   const srcDir = fs.existsSync(path.join(root, "src")) ? path.join(root, "src") : root;
-  const stack = [srcDir];
-  let scanned = 0;
-
-  while (stack.length > 0 && scanned < 250) {
-    const dir = stack.pop()!;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (["node_modules", "dist", "build", ".git"].includes(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-        continue;
-      }
-      if (entry.isFile() && /\.(?:ts|mts|cts|tsx)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
-        scanned += 1;
-        scanEsmFileImports(root, full, modRes, findings);
-      }
-    }
+  const tsFiles = walkFiles(srcDir, {
+    skipDirs: new Set(["node_modules", "dist", "build", ".git"]),
+    maxFiles: 250,
+    includeFile: (name) => /\.(?:ts|mts|cts|tsx)$/.test(name) && !name.endsWith(".d.ts")
+  });
+  for (const full of tsFiles) {
+    scanEsmFileImports(root, full, modRes, findings);
   }
 }
 
@@ -195,20 +177,19 @@ function checkDockerfileCopyPaths(root: string, findings: ContradictionFinding[]
       if (!cleanSrc) continue;
       const abs = path.resolve(root, cleanSrc);
       if (!fs.existsSync(abs)) {
-        findings.push({
-          id: "BUILD_DOCKERFILE_MISSING_SRC",
-          fingerprint: makeFingerprint(["BUILD_DOCKERFILE_MISSING_SRC", cleanSrc, i + 1]),
-          verdict: "CONTRADICTED_BY_EVIDENCE",
-          tier: "TIER1_SOUND",
-          severity: "HIGH",
-          claim: `Dockerfile instruction references existing build context path '${src}'`,
-          evidence: `Dockerfile:${i + 1} copies '${src}', which does not exist in '${root}'.`,
-          file: "Dockerfile",
-          line: i + 1,
-          suggestedFix: {
-            description: `Update Dockerfile:${i + 1} source path '${src}' to match the real workspace directory.`
-          }
-        });
+        findings.push(
+          createFinding(
+            "BUILD_DOCKERFILE_MISSING_SRC",
+            [cleanSrc, i + 1],
+            `Dockerfile instruction references existing build context path '${src}'`,
+            `Dockerfile:${i + 1} copies '${src}', which does not exist in '${root}'.`,
+            {
+              file: "Dockerfile",
+              line: i + 1,
+              fix: `Update Dockerfile:${i + 1} source path '${src}' to match the real workspace directory.`
+            }
+          )
+        );
       }
     }
   }
@@ -233,20 +214,19 @@ export function inspectRouteIntegrity(relPath: string, content: string): Contrad
     }
 
     if (doublePrefixRe.test(line)) {
-      findings.push({
-        id: "ROUTE_DOUBLE_PREFIX",
-        fingerprint: makeFingerprint(["ROUTE_DOUBLE_PREFIX", relPath, i + 1]),
-        verdict: "CONTRADICTED_BY_EVIDENCE",
-        tier: "TIER1_SOUND",
-        severity: "HIGH",
-        claim: `API route in '${relPath}:${i + 1}' does not double-prefix its base path`,
-        evidence: `${relPath}:${i + 1} contains a duplicated API segment prefix.`,
-        file: relPath,
-        line: i + 1,
-        suggestedFix: {
-          description: "Remove the duplicate '/api/' prefix so the router mounts cleanly once."
-        }
-      });
+      findings.push(
+        createFinding(
+          "ROUTE_DOUBLE_PREFIX",
+          [relPath, i + 1],
+          `API route in '${relPath}:${i + 1}' does not double-prefix its base path`,
+          `${relPath}:${i + 1} contains a duplicated API segment prefix.`,
+          {
+            file: relPath,
+            line: i + 1,
+            fix: "Remove the duplicate '/api/' prefix so the router mounts cleanly once."
+          }
+        )
+      );
     }
 
     const rm = routeRe.exec(line);
@@ -254,20 +234,19 @@ export function inspectRouteIntegrity(relPath: string, content: string): Contrad
       const key = `${rm[1].toUpperCase()} ${rm[2]}`;
       const firstLine = seenRoutes.get(key);
       if (firstLine !== undefined) {
-        findings.push({
-          id: "ROUTE_DUPLICATE_ENDPOINT",
-          fingerprint: makeFingerprint(["ROUTE_DUPLICATE_ENDPOINT", relPath, key, i + 1]),
-          verdict: "CONTRADICTED_BY_EVIDENCE",
-          tier: "TIER1_SOUND",
-          severity: "HIGH",
-          claim: `Route '${key}' in '${relPath}' is registered at most once`,
-          evidence: `${relPath}:${i + 1} re-registers '${key}', already defined at line ${firstLine}.`,
-          file: relPath,
-          line: i + 1,
-          suggestedFix: {
-            description: `Remove or disambiguate duplicate handler for '${key}'.`
-          }
-        });
+        findings.push(
+          createFinding(
+            "ROUTE_DUPLICATE_ENDPOINT",
+            [relPath, key, i + 1],
+            `Route '${key}' in '${relPath}' is registered at most once`,
+            `${relPath}:${i + 1} re-registers '${key}', already defined at line ${firstLine}.`,
+            {
+              file: relPath,
+              line: i + 1,
+              fix: `Remove or disambiguate duplicate handler for '${key}'.`
+            }
+          )
+        );
       } else {
         seenRoutes.set(key, i + 1);
       }
@@ -275,6 +254,50 @@ export function inspectRouteIntegrity(relPath: string, content: string): Contrad
   }
 
   return findings;
+}
+
+function checkMcpManifestConsistency(root: string, findings: ContradictionFinding[]): void {
+  const serverPath = path.join(root, "server.json");
+  if (!fs.existsSync(serverPath)) return;
+
+  const serverJson = safeReadJson<Record<string, unknown>>(serverPath);
+  if (!serverJson) return;
+
+  if ("package" in serverJson && !Array.isArray(serverJson.packages)) {
+    findings.push(
+      createFinding(
+        "BUILD_MCP_SCHEMA_DRIFT",
+        ["packages"],
+        "server.json uses official 'packages' array instead of deprecated 'package' object",
+        "server.json defines 'package' instead of 'packages[]' required by official MCP server.schema.json.",
+        {
+          severity: "MEDIUM",
+          file: "server.json",
+          line: 1,
+          fix: "Migrate server.json to the official 'packages' array with registryType, identifier, version, and transport."
+        }
+      )
+    );
+  }
+
+  const pkg = safeReadJson<{ mcpName?: string }>(path.join(root, "package.json"));
+  const serverName = typeof serverJson.name === "string" ? serverJson.name : undefined;
+  if (pkg && serverName && pkg.mcpName !== serverName) {
+    findings.push(
+      createFinding(
+        "BUILD_MCP_NAME_MISMATCH",
+        [serverName, pkg.mcpName],
+        "package.json mcpName matches server.json name for MCP Registry verification",
+        `package.json mcpName (${pkg.mcpName ?? "missing"}) does not match server.json name '${serverName}'.`,
+        {
+          severity: "MEDIUM",
+          file: "package.json",
+          line: 1,
+          fix: `Set "mcpName": "${serverName}" in package.json.`
+        }
+      )
+    );
+  }
 }
 
 /**
@@ -285,6 +308,7 @@ export function auditBuildIntegrity(workspaceRoot: string): ContradictionFinding
   const root = path.resolve(workspaceRoot);
   const findings: ContradictionFinding[] = [];
   checkPackageManifestTargets(root, findings);
+  checkMcpManifestConsistency(root, findings);
   checkNodeNextEsmImports(root, findings);
   checkDockerfileCopyPaths(root, findings);
   return findings;

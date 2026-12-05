@@ -93,13 +93,13 @@ Configured via `mcp_config.json` (stdio transport) and registered as an SEP-1865
 |---|---|
 | `contradict_open_dashboard` | Opens the interactive HTML Findings Dashboard (`ui://contradiction/dashboard.html`) with live severity counts and Tricorder `not_useful` suppression buttons. |
 | `contradict_profile_project` | Detects language stacks, monorepo packages, real `typecheck`/`lint`/`test`/`build` commands, and scans instruction/rule files for dangerous bypasses. |
-| `contradict_audit_requirements` | Audits a prompt, PRD, or plan across 6 ambiguity axes (Auth, Persistence, Error Handling, Concurrency, Backward Compatibility, Acceptance Criteria). |
+| `contradict_audit_requirements` | Audits a prompt, PRD, or plan across ambiguity axes (Auth, Persistence, Error Handling, Concurrency, Performance & Scale, Deployment & Environment, Backward Compatibility, Acceptance Criteria). |
 | `contradict_audit_claims` | Verifies every referenced file path, symbol, script, and dependency in a plan or explanation against the real workspace. |
 | `contradict_deep_research` | Checks package existence & typosquatting (`npm`, `pypi`, `cargo`, `go`), OSV.dev CVEs on resolved lockfile versions, and installed `.d.ts` API signatures. |
 | `contradict_diff` | Audits staged, uncommitted, branch diffs, or non-git workspaces for broken callers, OWASP/CWE flaws, floating promises, hollow tests, AST defects, circular imports, env drift, and custom invariants. Optionally writes SARIF 2.1.0. |
 | `contradict_mutate_diff` | Runs differential micro-mutation testing in an isolated temp workspace to verify tests detect logic inversions. |
-| `contradict_verify_completion` | Runs real `typecheck`, `lint`, `test`, and `build` commands alongside diff/claim audits and issues a strict `VERIFIED` or `CONTRADICTED_BY_EVIDENCE` verdict. |
-| `contradict_manage_invariants` | Lists or adds project rules in `.contradiction/invariants.yml`. |
+| `contradict_verify_completion` | Runs real `typecheck`, `lint`, `test`, and `build` commands alongside rule-security, build-integrity, diff, and claim audits to issue a strict `VERIFIED` or `CONTRADICTED_BY_EVIDENCE` verdict. |
+| `contradict_manage_invariants` | Lists, adds, or removes project rules in `.contradiction/invariants.yml`. |
 | `contradict_feedback` | Suppresses noisy findings by `fingerprint` or lowers/mutes rules via Tricorder feedback. |
 
 ---
@@ -111,13 +111,15 @@ contradict install [--global] [--all-ides] [--global-git-hooks] [--mode balanced
 contradict uninstall [--all]
 contradict attach [dir] [--targets cursor,vscode,claude,codex,windsurf,git]
 contradict init [dir]
-contradict audit [--staged] [--base <ref>] [--claims <file>] [--deps] [--sarif] [--json] [--fail-on blocker|high|medium]
+contradict audit [--staged] [--base <ref>] [--claims <file>] [--deps] [--sarif] [--json] [--fail-on blocker|high|medium|info]
+contradict research <pkg...> [--eco npm|pypi|cargo|go] [--offline] [--dir <path>]
 contradict mutate [--test-cmd <cmd>] [--max <n>] [files...]
 contradict verify [--dir <path>]
 contradict watch [--dir <path>]
 contradict lsp [--stdio]
 contradict feedback --fingerprint <hash> [--rule <id>] --reason "<text>" [--global]
 contradict doctor [--dir <path>]
+contradict --version
 ```
 
 Examples:
@@ -178,8 +180,8 @@ invariants:
 | Platform / Surface | Integration Mechanism |
 |---|---|
 | **Antigravity IDE** | Native plugin (`plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`, `agents/`, `skills/`) |
-| **Claude Code** | `.claude-plugin/plugin.json` + `.mcp.json` + `PreToolUse` / `PostToolUse` / `Stop` hooks |
-| **Cursor** | Global & repo-level `.cursor/rules/` + `.cursor/mcp.json` |
+| **Claude Code** | `.claude-plugin/plugin.json` + `hooks/claude-hooks.json` + `.mcp.json` + `PreToolUse` / `PostToolUse` / `Stop` hooks |
+| **Cursor** | Global & repo-level `.cursor/rules/` + `.cursor/mcp.json` + `.cursor/hooks.json` (`beforeShellExecution` / `afterFileEdit`) |
 | **VS Code / Copilot** | `.github/copilot-instructions.md` + `.vscode/mcp.json` + SARIF diagnostics |
 | **OpenAI Codex CLI & Windsurf** | Global & repo instructions + MCP configuration |
 | **Neovim / Zed / Any LSP Editor** | `contradict lsp --stdio` (`dist/lsp-server.mjs`) |
