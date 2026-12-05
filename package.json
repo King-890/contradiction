@@ -14,7 +14,7 @@
   "author": "King-890",
   "repository": {
     "type": "git",
-    "url": "https://github.com/King-890/contradiction.git"
+    "url": "git+https://github.com/King-890/contradiction.git"
   },
   "homepage": "https://github.com/King-890/contradiction",
   "files": [
@@ -32,8 +32,8 @@
     "CHANGELOG.md"
   ],
   "bin": {
-    "contradict": "./dist/cli.mjs",
-    "contradiction-mcp": "./dist/mcp-server.mjs"
+    "contradict": "dist/cli.mjs",
+    "contradiction-mcp": "dist/mcp-server.mjs"
   },
   "scripts": {
     "build": "node scripts/build.mjs && tsc --declaration --emitDeclarationOnly --outDir dist/types",

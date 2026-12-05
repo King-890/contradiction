@@ -95,7 +95,10 @@ await Promise.all([
   esbuild.build({
     ...common,
     entryPoints: ["src/mcp/server.ts"],
-    outfile: "dist/mcp-server.mjs"
+    outfile: "dist/mcp-server.mjs",
+    banner: {
+      js: `#!/usr/bin/env node\n${banner.js}`
+    }
   }),
   esbuild.build({
     ...common,
