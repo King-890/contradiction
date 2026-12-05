@@ -121,6 +121,15 @@ export function makeFingerprint(parts: Array<string | number | undefined>): stri
 }
 
 export function toPosixRel(root: string, targetPath: string): string {
-  const rel = path.relative(root, path.resolve(root, targetPath));
-  return rel.split(path.sep).join("/");
+  const isWinRoot = /^[A-Za-z]:[\\/]/.test(root);
+  const isWinTarget = /^[A-Za-z]:[\\/]/.test(targetPath);
+  if (isWinRoot) {
+    return path.win32.relative(root, path.win32.resolve(root, targetPath)).replace(/\\/g, "/");
+  }
+  if (isWinTarget) {
+    return targetPath.replace(/\\/g, "/");
+  }
+  const normalizedTarget = targetPath.includes("\\") ? targetPath.replace(/\\/g, "/") : targetPath;
+  const rel = path.relative(root, path.resolve(root, normalizedTarget));
+  return rel.replace(/\\/g, "/");
 }

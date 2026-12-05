@@ -17,9 +17,12 @@ export function loadLedger(workspaceRoot: string, conversationId: string): Sessi
   const filePath = getLedgerPath(workspaceRoot, conversationId);
   const existing = safeReadJson<SessionLedger>(filePath);
   if (existing) return existing;
+  const normalizedRoot = /^[A-Za-z]:[\\/]/.test(workspaceRoot)
+    ? path.win32.resolve(workspaceRoot)
+    : path.resolve(workspaceRoot);
   return {
     conversationId,
-    workspaceRoot: path.resolve(workspaceRoot),
+    workspaceRoot: normalizedRoot,
     dirtyFiles: {},
     verifiedFiles: {},
     stopRetryCount: 0
@@ -40,9 +43,15 @@ export function captureSpecAnchor(ledger: SessionLedger, userInput?: string): vo
 }
 
 export function markFileDirty(ledger: SessionLedger, filePath: string, now = Date.now()): void {
+  const winDriveTarget = /^([A-Za-z]):[\\/]/.exec(filePath);
+  const winDriveRoot = /^([A-Za-z]):[\\/]/.exec(ledger.workspaceRoot);
+  if (winDriveTarget && (!winDriveRoot || winDriveTarget[1]!.toLowerCase() !== winDriveRoot[1]!.toLowerCase())) {
+    return;
+  }
   const rel = toPosixRel(ledger.workspaceRoot, filePath);
   if (
     path.isAbsolute(rel) ||
+    rel.startsWith("/") ||
     /^[A-Za-z]:\//.test(rel) ||
     rel.startsWith("..") ||
     rel.startsWith(".contradiction/")
