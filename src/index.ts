@@ -2,7 +2,7 @@ export { auditRequirementsAmbiguity, type AmbiguityAuditResult } from "./core/am
 export { analyzeArchitectureGraph } from "./core/architecture-graph.js";
 export { analyzeFileWithTreeSitter } from "./core/ast-engine.js";
 export { auditAsyncLifecycles } from "./core/async-auditor.js";
-export { auditBuildIntegrity } from "./core/build-auditor.js";
+export { auditBuildIntegrity, inspectRouteIntegrity } from "./core/build-auditor.js";
 export { auditClaims } from "./core/claim-auditor.js";
 export { DEFAULT_CONFIG, loadConfig } from "./core/config.js";
 export { auditEnvContracts } from "./core/contract-auditor.js";

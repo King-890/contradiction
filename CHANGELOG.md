@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.2.0 — 2026-12-05
+
+### Added
+- **Command Injection & Portability Hardening** (`src/core/security-cwe.ts`, inspired by real-world failure patterns in `D:\Jessica AGI`): Detects CWE-78 interpolated shell execution (`exec`/`execSync` template interpolation, Python `subprocess.*(..., shell=True)`, `os.system(f"...")` -> `SEC_COMMAND_INJECTION`) and hardcoded local home paths (`PORTABILITY_HARDCODED_PATH`).
+- **Dockerfile & Backend Route Integrity Auditing** (`src/core/build-auditor.ts`, `src/core/diff-contradictor.ts`): Validates `Dockerfile` `COPY`/`ADD` source paths against the workspace (`BUILD_DOCKERFILE_MISSING_SRC`) and flags `/api/api/` double prefixes (`ROUTE_DOUBLE_PREFIX`) plus duplicate HTTP endpoint handlers (`ROUTE_DUPLICATE_ENDPOINT`) across JS/TS and Python routers.
+
+### Fixed
+- Eliminated `AST_DEEP_CONTROL_NESTING` in `src/core/build-auditor.ts` by extracting `scanEsmFileImports`.
+
 ## 3.1.0 — 2026-12-05
 
 ### Added

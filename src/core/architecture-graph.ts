@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import yaml from "js-yaml";
 import { makeFingerprint, toPosixRel } from "./config.js";
-import { loadTsWorkspaceProgram } from "./ts-program.js";
+import { loadTsWorkspaceProgram, type TsProgramBundle } from "./ts-program.js";
 import type { ContradictionFinding } from "./types.js";
 
 function loadDeclaredLayers(workspaceRoot: string): string[] {
@@ -84,10 +84,12 @@ function collectEdgesForSourceFile(
  * and architectural layer-boundary violations declared in `.contradiction/invariants.yml`.
  */
 export async function analyzeArchitectureGraph(
-  workspaceRoot: string
+  workspaceRoot: string,
+  sharedBundle?: TsProgramBundle | null
 ): Promise<ContradictionFinding[]> {
   const root = path.resolve(workspaceRoot);
-  const bundle = await loadTsWorkspaceProgram(root, [], true);
+  if (sharedBundle === undefined && !fs.existsSync(path.join(root, "tsconfig.json"))) return [];
+  const bundle = sharedBundle ?? (await loadTsWorkspaceProgram(root, [], true));
   if (!bundle) return [];
 
   const { ts, program, checker } = bundle;

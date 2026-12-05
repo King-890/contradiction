@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeFingerprint, toPosixRel } from "./config.js";
 import { isTestFile } from "./test-integrity.js";
-import { loadTsWorkspaceProgram } from "./ts-program.js";
+import { loadTsWorkspaceProgram, type TsProgramBundle } from "./ts-program.js";
 import type { ContradictionFinding } from "./types.js";
 
 function isPromiseLikeType(
@@ -72,7 +72,8 @@ function checkFetchMissingTimeout(
  */
 export async function auditAsyncLifecycles(
   workspaceRoot: string,
-  targetFiles: string[]
+  targetFiles: string[],
+  sharedBundle?: TsProgramBundle | null
 ): Promise<ContradictionFinding[]> {
   const root = path.resolve(workspaceRoot);
   const tsTargets = targetFiles
@@ -80,7 +81,7 @@ export async function auditAsyncLifecycles(
     .filter((abs) => /\.[cm]?[jt]sx?$/.test(abs) && fs.existsSync(abs) && !isTestFile(toPosixRel(root, abs)));
 
   if (tsTargets.length === 0) return [];
-  const bundle = await loadTsWorkspaceProgram(root, tsTargets, false);
+  const bundle = sharedBundle ?? (await loadTsWorkspaceProgram(root, tsTargets, false));
   if (!bundle) return [];
 
   const { ts, program, checker } = bundle;

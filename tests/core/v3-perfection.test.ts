@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { auditRequirementsAmbiguity } from "../../src/core/ambiguity-auditor.js";
 import { auditAsyncLifecycles } from "../../src/core/async-auditor.js";
-import { auditBuildIntegrity } from "../../src/core/build-auditor.js";
+import { auditBuildIntegrity, inspectRouteIntegrity } from "../../src/core/build-auditor.js";
 import { auditClaims } from "../../src/core/claim-auditor.js";
 import { loadInvariants } from "../../src/core/invariants.js";
 import { inspectSecurityCwes } from "../../src/core/security-cwe.js";
@@ -209,5 +209,47 @@ describe("Contradiction v3.0.0 Perfection Modules", () => {
     fs.writeFileSync(path.join(ws, "dist", "cli.mjs"), "");
     fs.writeFileSync(path.join(ws, "src", "index.ts"), "import { x } from './helper.js';\nexport { x };\n");
     expect(auditBuildIntegrity(ws)).toEqual([]);
+  });
+
+  it("detects CWE-78 command injection, hardcoded paths, missing Dockerfile COPY sources, and duplicate/double routes", () => {
+    const cweFindings = inspectSecurityCwes(
+      "src/runner.ts",
+      [
+        "execSync(`git log ${userBranch}`);",
+        "const root = 'C:\\\\Users\\\\dev\\\\project';"
+      ].join("\n")
+    );
+    expect(cweFindings.map((f) => f.id)).toContain("SEC_COMMAND_INJECTION");
+    expect(cweFindings.map((f) => f.id)).toContain("PORTABILITY_HARDCODED_PATH");
+
+    const pyCwe = inspectSecurityCwes(
+      "runner.py",
+      "subprocess.run(cmd, shell=True)"
+    );
+    expect(pyCwe.map((f) => f.id)).toContain("SEC_COMMAND_INJECTION");
+
+    const dfWs = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-df-"));
+    tempDirs.push(dfWs);
+    fs.mkdirSync(path.join(dfWs, "src", "configs"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dfWs, "Dockerfile"),
+      "FROM node:22\nCOPY configs/ /app/configs/\nCOPY src/configs/ /app/ok/\n"
+    );
+    const dfIds = auditBuildIntegrity(dfWs).map((f) => f.id);
+    expect(dfIds).toContain("BUILD_DOCKERFILE_MISSING_SRC");
+
+    const routeIds = inspectRouteIntegrity(
+      "routes.py",
+      [
+        "@app.get('/api/api/users')",
+        "def list_u(): pass",
+        "@app.post('/items')",
+        "def a(): pass",
+        "@app.post('/items')",
+        "def b(): pass"
+      ].join("\n")
+    ).map((f) => f.id);
+    expect(routeIds).toContain("ROUTE_DOUBLE_PREFIX");
+    expect(routeIds).toContain("ROUTE_DUPLICATE_ENDPOINT");
   });
 });

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { analyzeArchitectureGraph } from "./architecture-graph.js";
 import { analyzeFileWithTreeSitter } from "./ast-engine.js";
 import { auditAsyncLifecycles } from "./async-auditor.js";
+import { inspectRouteIntegrity } from "./build-auditor.js";
 import { loadConfig, makeFingerprint, toPosixRel } from "./config.js";
 import { auditEnvContracts } from "./contract-auditor.js";
 import { inspectStructuralErosion } from "./erosion-meter.js";
@@ -11,6 +12,7 @@ import { evaluateInvariantsOnFile, loadInvariants } from "./invariants.js";
 import { isRuleOrSettingsFile, scanInstructionContent } from "./rule-security.js";
 import { inspectSecurityCwes } from "./security-cwe.js";
 import { inspectTestIntegrity, isTestFile } from "./test-integrity.js";
+import { loadTsWorkspaceProgram } from "./ts-program.js";
 import type { ContradictionFinding } from "./types.js";
 
 export interface ParsedDiffFile {
@@ -454,6 +456,7 @@ export async function auditSingleFileContent(options: {
     ...fastFindings.filter((f) => !(f.id === "DIFF_SWALLOWED_ERROR" && astCatchLines.has(f.line))),
     ...astFindings,
     ...inspectSecurityCwes(relPath, content, addedLines),
+    ...inspectRouteIntegrity(relPath, content),
     ...inspectTestIntegrity({
       relPath,
       content,
@@ -538,9 +541,15 @@ export async function contradictDiff(
     findings.push(...(await detectSignatureDriftCallers(root, parsedFiles, peerFiles, options.baseRef)));
   }
   findings.push(...auditEnvContracts(root, changedRelPaths));
-  if (changedRelPaths.some((p) => /\.[cm]?[jt]sx?$/.test(p))) {
-    findings.push(...(await analyzeArchitectureGraph(root)));
-    findings.push(...(await auditAsyncLifecycles(root, changedRelPaths)));
+  const tsTargets = changedRelPaths
+    .filter((p) => /\.[cm]?[jt]sx?$/.test(p))
+    .map((p) => path.resolve(root, p));
+  if (tsTargets.length > 0) {
+    const sharedBundle = await loadTsWorkspaceProgram(root, tsTargets, false);
+    if (fs.existsSync(path.join(root, "tsconfig.json"))) {
+      findings.push(...(await analyzeArchitectureGraph(root, sharedBundle)));
+    }
+    findings.push(...(await auditAsyncLifecycles(root, changedRelPaths, sharedBundle)));
   }
   findings.push(
     ...inspectStructuralErosion({
