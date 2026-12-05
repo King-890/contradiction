@@ -30,8 +30,10 @@ export function inspectSecurityCwes(
     targetLines ??
     content.split(/\r?\n/).map((text, idx) => ({ line: idx + 1, text }));
 
+  const sqlClause =
+    "(?:SELECT\\b[^`\"']*\\bFROM\\b|INSERT\\s+INTO\\b|UPDATE\\s+[\\w.`\"\\[\\]]+\\s+SET\\b|DELETE\\s+FROM\\b)";
   const sqlRe = new RegExp(
-    "(?:`[^`]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^`]*\\$\\{[^`]+`|f[\"'][^\"']*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^\"']*\\{[^\"']+[\"'])",
+    "(?:`[^`]*" + sqlClause + "[^`]*\\$\\{[^`]+`|f[\"'][^\"']*" + sqlClause + "[^\"']*\\{[^\"']+[\"'])",
     "i"
   );
   const xssRe = /\b(?:dangerouslySetInnerHTML|document\.write\s*\()|\.innerHTML\s*=/;

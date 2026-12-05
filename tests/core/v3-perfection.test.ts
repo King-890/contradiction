@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { auditRequirementsAmbiguity } from "../../src/core/ambiguity-auditor.js";
 import { auditAsyncLifecycles } from "../../src/core/async-auditor.js";
+import { auditBuildIntegrity } from "../../src/core/build-auditor.js";
 import { auditClaims } from "../../src/core/claim-auditor.js";
 import { loadInvariants } from "../../src/core/invariants.js";
 import { inspectSecurityCwes } from "../../src/core/security-cwe.js";
@@ -45,6 +46,7 @@ describe("Contradiction v3.0.0 Perfection Modules", () => {
   it("inspectSecurityCwes does not false-positive on parameterized SQL, crypto RNG, or test files", () => {
     const safeTs = [
       "const q = db.query('SELECT * FROM users WHERE id = $1', [userId]);",
+      "const msg = `Update '${name}' and select one option`;",
       "el.textContent = userBio;",
       "const sessionToken = crypto.randomUUID();",
       "const corsOpts = { origin: 'https://app.example.com', credentials: true };"
@@ -177,5 +179,35 @@ describe("Contradiction v3.0.0 Perfection Modules", () => {
       terminationReason: "NO_TOOL_CALL"
     });
     expect(stopRes.decision).toBeUndefined();
+  });
+
+  it("auditBuildIntegrity detects broken package entrypoints and missing NodeNext .js extensions", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "contradiction-build-"));
+    tempDirs.push(ws);
+    fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, "package.json"),
+      JSON.stringify({
+        name: "b-ws",
+        main: "./dist/missing.mjs",
+        exports: { ".": { import: "./dist/missing.mjs" } },
+        bin: { b: "./dist/cli.mjs" }
+      })
+    );
+    fs.writeFileSync(
+      path.join(ws, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" } })
+    );
+    fs.writeFileSync(path.join(ws, "src", "index.ts"), "import { x } from './helper';\nexport { x };\n");
+
+    const badIds = auditBuildIntegrity(ws).map((f) => f.id);
+    expect(badIds).toContain("BUILD_MISSING_ENTRYPOINT");
+    expect(badIds).toContain("BUILD_ESM_EXTENSION_MISSING");
+
+    fs.mkdirSync(path.join(ws, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "dist", "missing.mjs"), "");
+    fs.writeFileSync(path.join(ws, "dist", "cli.mjs"), "");
+    fs.writeFileSync(path.join(ws, "src", "index.ts"), "import { x } from './helper.js';\nexport { x };\n");
+    expect(auditBuildIntegrity(ws)).toEqual([]);
   });
 });

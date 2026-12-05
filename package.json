@@ -1,8 +1,16 @@
 {
   "name": "contradiction",
-  "version": "3.0.0",
-  "description": "Research-hardened adversarial verification, deep-research grounding, AST/LSP diagnostics, and lifecycle gating plugin for AI agents, IDEs, Git hooks, and CI.",
+  "version": "3.1.0",
+  "description": "Research-hardened adversarial verification, deep-research grounding, AST/LSP/build diagnostics, and lifecycle gating plugin for AI agents, IDEs, Git hooks, and CI.",
   "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.mjs"
+    }
+  },
   "author": "King-890",
   "repository": {
     "type": "git",
@@ -28,7 +36,7 @@
     "contradiction-mcp": "./dist/mcp-server.mjs"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && tsc --declaration --emitDeclarationOnly --outDir dist/types",
     "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

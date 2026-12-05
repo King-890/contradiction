@@ -29,6 +29,7 @@ import {
   installVsCodeGlobal,
   uninstallVsCodeGlobal
 } from "../adapters/vscode-copilot.js";
+import { auditBuildIntegrity } from "../core/build-auditor.js";
 import { auditClaims } from "../core/claim-auditor.js";
 import {
   DEFAULT_CONFIG,
@@ -186,6 +187,7 @@ async function runAudit(args: string[], cwd: string): Promise<void> {
 
   const diffFindings = await contradictDiff(root, { staged, baseRef });
   const secFindings = scanWorkspaceRuleSecurity(root);
+  const buildFindings = auditBuildIntegrity(root);
   const claimFindings =
     claimsFile && fs.existsSync(path.resolve(root, claimsFile))
       ? auditClaims(root, fs.readFileSync(path.resolve(root, claimsFile), "utf8")).findings
@@ -194,7 +196,7 @@ async function runAudit(args: string[], cwd: string): Promise<void> {
     ? (await checkPackagesForCves(extractLockfilePackages(root), { workspaceRoot: root })).findings
     : [];
 
-  const { active } = applyTelemetryFilters([...secFindings, ...diffFindings, ...claimFindings, ...depFindings], root);
+  const { active } = applyTelemetryFilters([...secFindings, ...buildFindings, ...diffFindings, ...claimFindings, ...depFindings], root);
   if (hasFlag(args, "--sarif")) {
     const sarifPath = path.join(root, ".contradiction", "diagnostics.sarif");
     fs.mkdirSync(path.dirname(sarifPath), { recursive: true });
@@ -257,7 +259,8 @@ async function runVerify(args: string[], cwd: string): Promise<void> {
   }
   const diffFindings = await contradictDiff(root);
   const secFindings = scanWorkspaceRuleSecurity(root);
-  const { active } = applyTelemetryFilters([...secFindings, ...diffFindings], root);
+  const buildFindings = auditBuildIntegrity(root);
+  const { active } = applyTelemetryFilters([...secFindings, ...buildFindings, ...diffFindings], root);
   printFindings(active);
   if (!allOk || meetsFailThreshold(active, "high")) process.exitCode = 1;
 }

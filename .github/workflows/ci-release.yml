@@ -46,6 +46,14 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - run: npm ci
       - run: npm run build
+      - name: Package Release Tarball
+        run: npm pack
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" contradiction-*.tgz --title "Contradiction ${GITHUB_REF_NAME}" --generate-notes || \
+          gh release upload "${GITHUB_REF_NAME}" contradiction-*.tgz --clobber
       - name: Publish to npm if NPM_TOKEN is configured
         run: |
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then

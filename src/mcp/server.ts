@@ -10,6 +10,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { auditRequirementsAmbiguity } from "../core/ambiguity-auditor.js";
+import { auditBuildIntegrity } from "../core/build-auditor.js";
 import { auditClaims } from "../core/claim-auditor.js";
 import { loadConfig } from "../core/config.js";
 import { contradictDiff } from "../core/diff-contradictor.js";
@@ -296,8 +297,9 @@ function registerResearchAndVerifyTools(server: McpServer): void {
         }
       }
       const diffFindings = await contradictDiff(root);
+      const buildFindings = auditBuildIntegrity(root);
       const claimFindings = specText ? auditClaims(root, specText).findings : [];
-      const { active } = applyTelemetryFilters([...diffFindings, ...claimFindings], root);
+      const { active } = applyTelemetryFilters([...buildFindings, ...diffFindings, ...claimFindings], root);
       const allPassed = commandResults.every((c) => c.passed);
       const hasBlockers = active.some((f) => f.severity === "BLOCKER" || f.severity === "HIGH");
       return jsonTextResult({
@@ -336,7 +338,7 @@ function registerResearchAndVerifyTools(server: McpServer): void {
 }
 
 export function createContradictionMcpServer(): McpServer {
-  const server = new McpServer({ name: "contradiction-engine", version: "3.0.0" });
+  const server = new McpServer({ name: "contradiction-engine", version: "3.1.0" });
   registerDashboardAndFeedback(server);
   registerCoreAuditTools(server);
   registerResearchAndVerifyTools(server);

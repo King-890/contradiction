@@ -104,6 +104,11 @@ await Promise.all([
   }),
   esbuild.build({
     ...common,
+    entryPoints: ["src/index.ts"],
+    outfile: "dist/index.mjs"
+  }),
+  esbuild.build({
+    ...common,
     entryPoints: ["src/cli/cli.ts"],
     outfile: "dist/cli.mjs",
     banner: {

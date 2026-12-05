@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.1.0 — 2026-12-05
+
+### Added
+- **Build & Package Integrity Auditor** (`src/core/build-auditor.ts`): Verifies `package.json` `bin`, `main`, `module`, `types`, `exports`, and `files` targets against disk and checks TypeScript `NodeNext` relative ESM imports for missing `.js`/`.mjs` extensions (`BUILD_MISSING_ENTRYPOINT`, `BUILD_MISSING_PACKAGE_FILE`, `BUILD_ESM_EXTENSION_MISSING`). Wired into `contradict audit`, `contradict verify`, and `contradict_verify_completion`.
+- **Importable Library Bundle & TypeScript Declarations** (`src/index.ts`, `dist/index.mjs`, `dist/types/index.d.ts`): Exported core auditors, mutation probe, invariant helpers, and MCP server factory with full `exports` + `types` fields in `package.json`.
+- **Automated GitHub Releases** (`.github/workflows/ci-release.yml`): Tag pushes (`v*`) now automatically attach `contradiction-*.tgz` release packages to GitHub Releases alongside guarded npm publishing.
+
+### Fixed
+- **SQLi Clause Anchoring** (`src/core/security-cwe.ts`): Anchored `SEC_SQL_INTERPOLATION` to real SQL clauses (`SELECT ... FROM`, `INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`) so normal English template strings containing words like `update` or `select` never trigger false positives.
+- **Cross-Platform Path Normalization** (`src/core/config.ts`, `src/core/ledger.ts`): Evaluated Windows drive-letter paths using `path.win32` even on Linux/macOS CI runners.
+
 ## 3.0.0 — 2026-12-04
 
 ### Added
