@@ -108,7 +108,7 @@ function scanEsmFileImports(
   findings: ContradictionFinding[]
 ): void {
   const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["'](\.[^"']+)["']/g;
-  const hasKnownExt = /\.(?:[cm]?js|json|node|css|svg|wasm)$/i;
+  const hasKnownExt = /\.(?:[cm]?js|json|node|s?css|sass|less|svg|png|jpe?g|webp|gif|txt|md|wasm)$/i;
   const rel = toPosixRel(root, fullPath);
   const lines = fs.readFileSync(fullPath, "utf8").split(/\r?\n/);
 

@@ -47,7 +47,7 @@ export interface SarifLog {
 export function buildSarifReport(
   findings: ContradictionFinding[],
   workspaceRoot: string,
-  version = "3.2.0"
+  version = "3.2.1"
 ): SarifLog {
   const ruleMap = new Map<
     string,

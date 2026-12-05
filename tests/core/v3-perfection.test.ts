@@ -4,10 +4,13 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { auditRequirementsAmbiguity } from "../../src/core/ambiguity-auditor.js";
 import { auditAsyncLifecycles } from "../../src/core/async-auditor.js";
+import { analyzeFileWithTreeSitter } from "../../src/core/ast-engine.js";
 import { auditBuildIntegrity, inspectRouteIntegrity } from "../../src/core/build-auditor.js";
 import { auditClaims } from "../../src/core/claim-auditor.js";
+import { inspectFileFastPatterns } from "../../src/core/diff-contradictor.js";
 import { loadInvariants } from "../../src/core/invariants.js";
 import { inspectSecurityCwes } from "../../src/core/security-cwe.js";
+import { inspectTestIntegrity } from "../../src/core/test-integrity.js";
 import { handleAntigravityHook } from "../../src/hooks/dispatch.js";
 
 const tempDirs: string[] = [];
@@ -251,5 +254,32 @@ describe("Contradiction v3.0.0 Perfection Modules", () => {
     ).map((f) => f.id);
     expect(routeIds).toContain("ROUTE_DOUBLE_PREFIX");
     expect(routeIds).toContain("ROUTE_DUPLICATE_ENDPOINT");
+  });
+
+  it("precision fixes: handles URLs without chopping //, skips Python comments, catches Go empty err branches and Rust assert_eq!", async () => {
+    const urlClean = inspectFileFastPatterns("src/client.ts", [
+      { line: 1, text: "const u = 'https://example.com'; // safe" },
+      { line: 2, text: "const x = 'https://example.com/catch() {}';" }
+    ]);
+    expect(urlClean).toEqual([]);
+
+    const pyCommentClean = inspectFileFastPatterns("worker.py", [
+      { line: 1, text: "# except: pass — eval('x') should be ignored in comments" }
+    ]);
+    expect(pyCommentClean).toEqual([]);
+
+    const goFindings = await analyzeFileWithTreeSitter(
+      "main.go",
+      "package main\nfunc run(err error) {\n  if err != nil {}\n}\n"
+    );
+    expect(goFindings.map((f) => f.id)).toContain("AST_EMPTY_CATCH");
+
+    const rustTest = inspectTestIntegrity({
+      relPath: "tests/lib_test.rs",
+      content: "fn it_works() {}",
+      addedLines: ["fn it_works() {}"],
+      removedLines: ["assert_eq!(add(1, 2), 3);"]
+    });
+    expect(rustTest.map((f) => f.id)).toContain("TEST_DELETED_ASSERTIONS");
   });
 });

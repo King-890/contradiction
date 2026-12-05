@@ -1,6 +1,6 @@
 {
   "name": "contradiction",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Research-hardened adversarial verification, deep-research grounding, AST/LSP/build diagnostics, and lifecycle gating plugin for AI agents, IDEs, Git hooks, and CI.",
   "type": "module",
   "main": "./dist/index.mjs",

@@ -187,11 +187,17 @@ function listTrackedPeerFiles(workspaceRoot: string): string[] {
   }
 }
 
-function stripStringsAndRegexes(line: string): string {
-  return line
-    .replace(/\/\/.*$/, "")
-    .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""')
-    .replace(/\/(?:\\.|[^/\\\r\n])+\/[gimsuy]*/g, "//");
+function stripStringsAndRegexes(line: string, relPath = ""): string {
+  const isPy = relPath.endsWith(".py");
+  // Single left-to-right pass prevents URLs ("https://...") from being chopped at // before quotes
+  const tokenRe = isPy
+    ? /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$)/g
+    : /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|[^/\\\r\n])+\/[gimsuy]*|\/\/.*$)/g;
+  return line.replace(tokenRe, (m) => {
+    if (m.startsWith("//") || (isPy && m.startsWith("#"))) return "";
+    if (m.startsWith("/")) return "//";
+    return '""';
+  });
 }
 
 function maskMultiLineLiterals(fullContent: string): string[] {
@@ -217,7 +223,7 @@ export function inspectFileFastPatterns(
 
   for (const { line, text } of addedLines) {
     const effectiveText = maskedLines ? (maskedLines[line - 1] ?? text) : text;
-    const codeOnly = stripStringsAndRegexes(effectiveText);
+    const codeOnly = stripStringsAndRegexes(effectiveText, relPath);
 
     if (/catch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(codeOnly) || /\bexcept(?:\s+\w+)?:\s*pass\b/.test(codeOnly)) {
       findings.push({
@@ -257,22 +263,19 @@ export function inspectFileFastPatterns(
       });
     }
 
-    if (
-      /\b(?:eval|new Function)\s*\(/.test(codeOnly) ||
-      /\bsubprocess\.(?:run|Popen|call)\([^)]*shell\s*=\s*True/.test(codeOnly)
-    ) {
+    if (/\b(?:eval|new Function)\s*\(/.test(codeOnly)) {
       findings.push({
         id: "DIFF_INJECTION_SINK",
         fingerprint: makeFingerprint(["DIFF_INJECTION_SINK", relPath, line]),
         verdict: "CONTRADICTED_BY_EVIDENCE",
         tier: "TIER1_SOUND",
         severity: "HIGH",
-        claim: `Changed code in '${relPath}' avoids unsafe dynamic code/shell evaluation`,
-        evidence: `${relPath}:${line} introduces dynamic execution/shell=True sink: ${text.trim().slice(0, 100)}`,
+        claim: `Changed code in '${relPath}' avoids unsafe dynamic code evaluation`,
+        evidence: `${relPath}:${line} introduces dynamic eval/new Function sink: ${text.trim().slice(0, 100)}`,
         file: relPath,
         line,
         suggestedFix: {
-          description: "Pass argument arrays without shell=True and replace eval/new Function with safe parsing."
+          description: "Replace eval/new Function with safe parsing or explicit structured lookups."
         }
       });
     }
@@ -393,6 +396,8 @@ async function detectSignatureDriftCallers(
 
     for (const sym of changedSymbols) {
       if (peerRel === sym.file || !content.includes(`${sym.name}(`)) continue;
+      const calleeBase = path.basename(sym.file).replace(/\.[cm]?[jt]sx?$/, "");
+      if (calleeBase && calleeBase !== "index" && !content.includes(calleeBase)) continue;
       sf ??= ts.createSourceFile(abs, content, ts.ScriptTarget.Latest, true);
 
       const visit = (node: import("typescript").Node): void => {
@@ -401,7 +406,10 @@ async function detectSignatureDriftCallers(
           if (ts.isIdentifier(node.expression)) {
             calledName = node.expression.text;
           } else if (ts.isPropertyAccessExpression(node.expression)) {
-            calledName = node.expression.name.text;
+            const objText = node.expression.expression.getText(sf);
+            if (objText === calleeBase || new RegExp(`import\\s*\\*\\s*as\\s+${objText}\\b`).test(content)) {
+              calledName = node.expression.name.text;
+            }
           }
 
           if (calledName === sym.name && node.arguments.length < sym.newReq) {

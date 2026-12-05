@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { makeFingerprint, toPosixRel } from "./config.js";
+import { isTestFile } from "./test-integrity.js";
 import type { ContradictionFinding } from "./types.js";
 
 const MAX_NESTING_WARN = 6;
@@ -49,6 +50,7 @@ const SHINGLE_SIZE = 6;
 
 function normalizeCodeTokens(code: string): string[] {
   return code
+    .replace(/^(?:import|export\s+\*?\s*from|from)\s+.*$/gm, "")
     .replace(/\/\/.*$/gm, "")
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/#.*$/gm, "")
@@ -101,6 +103,7 @@ export function inspectStructuralErosion(options: {
   // Build shingle index of peer files (capped for speed)
   const peerShingles = new Map<string, string>();
   for (const peerRel of peerSourceFiles.slice(0, 80)) {
+    if (isTestFile(peerRel)) continue;
     const abs = path.resolve(workspaceRoot, peerRel);
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
     try {
@@ -128,8 +131,8 @@ export function inspectStructuralErosion(options: {
       continue;
     }
 
-    // 2. Deep control-flow nesting spike
-    if (/\.(?:[cm]?[jt]sx?|go|rs|java)$/.test(rel)) {
+    // 2. Deep control-flow nesting fallback only for extensions without Tree-sitter WASM coverage
+    if (/\.java$/.test(rel)) {
       const { maxDepth, deepestLine } = measureMaxControlNesting(content);
       if (maxDepth > MAX_NESTING_WARN) {
         findings.push({
@@ -149,8 +152,8 @@ export function inspectStructuralErosion(options: {
       }
     }
 
-    // 3. Copy-paste clone detection against peer files
-    if (peerShingles.size > 0) {
+    // 3. Copy-paste clone detection against peer production files (excluding imports and tests)
+    if (peerShingles.size > 0 && !isTestFile(rel)) {
       const fileShingles = computeShingles(normalizeCodeTokens(content));
       const matchedByPeer = new Map<string, number>();
       for (const hash of fileShingles.keys()) {
@@ -160,7 +163,7 @@ export function inspectStructuralErosion(options: {
         }
       }
       for (const [peer, overlap] of matchedByPeer.entries()) {
-        if (overlap >= 18) {
+        if (overlap >= 28) {
           findings.push({
             id: "EROSION_DUPLICATE_LOGIC",
             fingerprint: makeFingerprint(["EROSION_DUPLICATE_LOGIC", rel, peer]),

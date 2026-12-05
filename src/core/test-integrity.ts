@@ -94,7 +94,7 @@ export function inspectTestIntegrity(options: {
 
   // 3. Deleted assertions vs added assertions in diff
   if (removedLines.length > 0) {
-    const assertRe = /\b(?:expect\s*\(|assert\b|assert\.\w+\s*\()/;
+    const assertRe = /\b(?:expect\s*\(|assert\b|assert\.\w+\s*\(|assert_(?:eq|ne|matches)!|t\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|require\.\w+\s*\()/;
     const removedAssertions = removedLines.filter((l) => assertRe.test(l)).length;
     const addedAssertions = addedLines.filter((l) => assertRe.test(l)).length;
     if (removedAssertions > 0 && addedAssertions === 0) {

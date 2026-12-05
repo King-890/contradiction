@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.1 — 2026-12-05
+
+### Fixed & Improved
+- **Single-Pass Lexer for Comments & Strings** (`src/core/diff-contradictor.ts`, `src/core/security-cwe.ts`): Preserves string literals like `"https://..."` intact without chopping at `//`, cleanly ignores Python `# ...` comments, and eliminates duplicate alerting on `subprocess.*(shell=True)` between `DIFF_INJECTION_SINK` and `SEC_COMMAND_INJECTION`.
+- **Import-Scoped Caller Drift Verification** (`src/core/diff-contradictor.ts`): Scopes `DIFF_BROKEN_CALLER` to modules referencing the edited file so unrelated method calls like `date.format()` never trigger false blockers.
+- **Hoisted npm/npx Runtime Resolution** (`src/adapters/antigravity.ts`, `src/core/ast-engine.ts`): Uses `createRequire(import.meta.url).resolve(...)` fallback so `npx contradiction` and hoisted `npm install -g contradiction` locate `typescript`, `web-tree-sitter`, and `tree-sitter-wasms` across all package manager layouts.
+- **Multi-Language AST & Test Assertions** (`src/core/ast-engine.ts`, `src/core/test-integrity.ts`, `src/core/build-auditor.ts`, `src/core/erosion-meter.ts`): Detects Go empty `if err != nil {}` branches, Python `except: ...` ellipsis stubs, Rust `assert_eq!`/`assert_ne!` & Go `t.Fatal`/`t.Error` assertions, asset imports in `NodeNext`, and excludes import/test boilerplate from `EROSION_DUPLICATE_LOGIC` cloning.
+
 ## 3.2.0 — 2026-12-05
 
 ### Added

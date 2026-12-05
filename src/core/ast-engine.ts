@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
 import { makeFingerprint } from "./config.js";
 import { isTestFile } from "./test-integrity.js";
 import type { ContradictionFinding } from "./types.js";
@@ -36,6 +39,12 @@ function findWasmPath(wasmName: string): string | null {
     path.resolve(here, "..", "node_modules", "tree-sitter-wasms", "out", wasmName),
     path.resolve(here, "..", "..", "node_modules", "tree-sitter-wasms", "out", wasmName)
   ];
+  try {
+    const pkgDir = path.dirname(require.resolve("tree-sitter-wasms/package.json"));
+    candidates.unshift(path.join(pkgDir, "out", wasmName));
+  } catch {
+    // Fallback to relative candidates above
+  }
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
@@ -150,7 +159,12 @@ export async function analyzeFileWithTreeSitter(
       if (node.type === "except_clause") {
         const block = node.namedChildren.find((c) => c.type === "block");
         const stmts = block?.namedChildren ?? [];
-        if (stmts.length === 1 && stmts[0]?.type === "pass_statement") {
+        const isEmptyPassOrEllipsis =
+          stmts.length === 1 &&
+          (stmts[0]?.type === "pass_statement" ||
+            (stmts[0]?.type === "expression_statement" &&
+              stmts[0]?.namedChildren[0]?.type === "ellipsis"));
+        if (isEmptyPassOrEllipsis) {
           const line = node.startPosition.row + 1;
           findings.push({
             id: "AST_EMPTY_EXCEPT_PASS",
@@ -159,11 +173,33 @@ export async function analyzeFileWithTreeSitter(
             tier: "TIER1_SOUND",
             severity: "HIGH",
             claim: `Python except block in '${relPath}' handles or propagates errors`,
-            evidence: `${relPath}:${line} swallows exceptions with 'except: pass'.`,
+            evidence: `${relPath}:${line} swallows exceptions with an empty except pass/... stub.`,
             file: relPath,
             line,
             suggestedFix: {
               description: "Handle or re-raise the exception instead of ignoring it with pass."
+            }
+          });
+        }
+      }
+
+      if (ext === ".go" && node.type === "if_statement") {
+        const block = node.namedChildren.find((c) => c.type === "block");
+        const stmts = block?.namedChildren ?? [];
+        if (stmts.length === 0 && /\berr\b/.test(node.text.split("{")[0] ?? "")) {
+          const line = node.startPosition.row + 1;
+          findings.push({
+            id: "AST_EMPTY_CATCH",
+            fingerprint: makeFingerprint(["AST_EMPTY_CATCH", relPath, line]),
+            verdict: "PATCH_WRONG_LAYER",
+            tier: "TIER1_SOUND",
+            severity: "HIGH",
+            claim: `Go error branch in '${relPath}' handles or returns non-nil errors`,
+            evidence: `${relPath}:${line} checks 'err' with an empty if block, silently ignoring errors.`,
+            file: relPath,
+            line,
+            suggestedFix: {
+              description: "Return or log the error explicitly inside the if err != nil branch."
             }
           });
         }

@@ -2,11 +2,17 @@ import { makeFingerprint } from "./config.js";
 import { isTestFile } from "./test-integrity.js";
 import type { ContradictionFinding, Severity } from "./types.js";
 
-function stripCommentsAndRegexes(line: string): string {
-  return line
-    .replace(/\/\/.*$/, "")
-    .replace(/#.*$/, "")
-    .replace(/\/(?:\\.|[^/\\\r\n])+\/[gimsuy]*/g, "//");
+function stripCommentsAndRegexes(line: string, relPath = ""): string {
+  const isPy = relPath.endsWith(".py");
+  // Preserve strings intact while stripping comments/regexes left-to-right (so "https://..." isn't chopped at //)
+  const tokenRe = isPy
+    ? /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$)/g
+    : /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/(?:\\.|[^/\\\r\n])+\/[gimsuy]*|\/\/.*$)/g;
+  return line.replace(tokenRe, (m) => {
+    if (m.startsWith("//") || (isPy && m.startsWith("#"))) return "";
+    if (m.startsWith("/")) return "//";
+    return m;
+  });
 }
 
 function isParameterizedSql(line: string): boolean {
@@ -115,7 +121,7 @@ export function inspectSecurityCwes(
     content.split(/\r?\n/).map((text, idx) => ({ line: idx + 1, text }));
 
   for (const { line, text } of lines) {
-    const codeOnly = stripCommentsAndRegexes(text);
+    const codeOnly = stripCommentsAndRegexes(text, relPath);
     if (!codeOnly.trim()) continue;
 
     for (const rule of LINE_CWE_RULES) {

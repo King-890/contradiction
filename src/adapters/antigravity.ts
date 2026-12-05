@@ -1,6 +1,19 @@
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
+
+const require = createRequire(import.meta.url);
+
+function resolveInstalledDepDir(resolvedSource: string, dep: string): string | null {
+  const localDir = path.join(resolvedSource, "node_modules", dep);
+  if (fs.existsSync(localDir)) return localDir;
+  try {
+    return path.dirname(require.resolve(`${dep}/package.json`, { paths: [resolvedSource] }));
+  } catch {
+    return null;
+  }
+}
 
 export function getAntigravityPluginsDir(homeDir = os.homedir()): string {
   return path.join(homeDir, ".gemini", "config", "plugins");
@@ -49,10 +62,10 @@ export function installAntigravityPlugin(
     }
   }
 
-  // Copy externalized runtime dependencies so AST, Tree-sitter, and LSP checks work inside plugin dir
+  // Copy externalized runtime dependencies (supporting hoisted npm/npx/pnpm layouts)
   for (const dep of ["typescript", "web-tree-sitter", "tree-sitter-wasms"]) {
-    const depSrc = path.join(resolvedSource, "node_modules", dep);
-    if (fs.existsSync(depSrc)) {
+    const depSrc = resolveInstalledDepDir(resolvedSource, dep);
+    if (depSrc && fs.existsSync(depSrc)) {
       const depDst = path.join(targetDir, "node_modules", dep);
       fs.mkdirSync(path.dirname(depDst), { recursive: true });
       fs.cpSync(depSrc, depDst, { recursive: true, force: true });
